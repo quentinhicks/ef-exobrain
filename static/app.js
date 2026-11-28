@@ -6328,11 +6328,27 @@ const SETTINGS_SHEETS = {
     removeLabel: 'Delete area',
     confirm: it => `Delete area "${it.name}"? What is filed under it moves to `
       + (it.domain_id ? `the ${domainName(it.domain_id)} domain.` : 'nothing in particular.'),
-    blank: () => ({ name: '', type: 'standard', domain: '' }),
+    blank: () => ({ name: '', type: 'standard', domain: '', parent: '' }),
     load: a => ({
       name: a.name, type: a.type, domain: a.domain_id || '', qr: a.qr_node_id || '', active: !!a.active,
+      parent: a.parent_id || '',
     }),
     fields: (v, it) => {
+      // SUBAREAS (2026-11-28): which area it sits inside — never itself or
+      // one of its own subareas (the server refuses a cycle too).
+      const inside = { key: 'parent', label: 'Inside', kind: 'select', options: () => {
+        const under = new Set(it ? [it.id] : []);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          (state.areas || []).forEach(a => {
+            if (a.parent_id && under.has(a.parent_id) && !under.has(a.id)) { under.add(a.id); grew = true; }
+          });
+        }
+        return [{ value: '', name: 'no area (top level)' }].concat((state.areas || [])
+          .filter(a => a.type === 'standard' && !under.has(a.id) && (a.active || a.id === it?.parent_id))
+          .map(a => ({ value: a.id, name: a.name })));
+      } };
       const types = [
         { value: 'standard', name: 'Standard' }, { value: 'review', name: 'Review' },
         { value: 'sleep', name: 'Sleep' }, { value: 'routine', name: 'Routine' },
@@ -6340,10 +6356,12 @@ const SETTINGS_SHEETS = {
       if (!it) return [
         { key: 'name', label: 'Name', kind: 'text', placeholder: 'Area name' },
         { key: 'type', label: 'Type', kind: 'select', half: true, options: () => types },
+        inside,
       ];
       return [
         { key: 'name', label: 'Name', kind: 'text', placeholder: 'Area name' },
         { key: 'type', label: 'Type', kind: 'select', half: true, rerender: true, options: () => types },
+        inside,
         // A routine area can hang off a gate: the routine then nests under
         // that gate's hairline on Engage even with no block on the calendar.
         ...(v.type === 'routine' ? [{ key: 'qr', label: 'Gate anchor', kind: 'select',
@@ -6356,7 +6374,8 @@ const SETTINGS_SHEETS = {
     submit: async (v, a) => {
       if (!a) {
         if (!v.name.trim()) return 'Name is required.';
-        await apiSend('/api/areas', 'POST', { name: v.name.trim(), type: v.type, domain_id: parseInt(v.domain) || null });
+        await apiSend('/api/areas', 'POST', { name: v.name.trim(), type: v.type, domain_id: parseInt(v.domain) || null,
+                                              parent_id: parseInt(v.parent) || null });
         await refreshBlockEditor();
         return null;
       }
@@ -6364,6 +6383,10 @@ const SETTINGS_SHEETS = {
       if (!v.name.trim()) return 'Name is required.';
       if (v.name.trim() !== a.name) await patch({ name: v.name.trim() });
       if (v.type !== a.type) await patch({ type: v.type });
+      if (String(v.parent) !== String(a.parent_id || '')) {
+        const res = await patch({ parent_id: parseInt(v.parent) || null });
+        if (!res.ok) return (await res.json().catch(() => ({}))).error || 'That area cannot move there.';
+      }
       if (String(v.domain) !== String(a.domain_id || '')) {
         const res = await patch({ domain_id: parseInt(v.domain) || null });
         if (!res.ok) return (await res.json().catch(() => ({}))).error
@@ -12381,6 +12404,23 @@ function mapSections(items, inboxItems) {
   if (loose.length) secs.push({ key: 'none', name: 'General', areaId: 0, items: loose });
   const at = new Map(areaOrderIds().map((id, n) => [id, n]));
   secs.sort((x, y) => at.get(x.areaId) - at.get(y.areaId));
+  // SUBAREAS STAND UNDER THEIR AREA (2026-11-28, Quentin's instruction): the
+  // same order, walked as a tree, each section carrying its depth. A subarea
+  // whose parent is not drawn (paused, or narrowed away) stands at the top.
+  const drawn = new Set(secs.map(x => x.areaId));
+  const parentOf = id => { const a = (state.areas || []).find(r => r.id === id); return a && a.parent_id; };
+  const kids = {};
+  secs.forEach(x => {
+    const p = x.areaId && drawn.has(parentOf(x.areaId)) ? parentOf(x.areaId) : 'top';
+    (kids[p] = kids[p] || []).push(x);
+  });
+  const tree = [];
+  const walk = (list, depth) => (list || []).forEach(x => {
+    x.depth = depth; tree.push(x);
+    if (x.areaId) walk(kids[x.areaId], depth + 1);
+  });
+  walk(kids.top, 0);
+  secs.splice(0, secs.length, ...tree);
   if (inboxItems.length) secs.push({ key: 'in', name: 'In', sub: 'not yet clarified',
                                     inbox: true, items: inboxItems });
   return secs;
@@ -12450,6 +12490,33 @@ function wireMapAdds(body) {
       const again = keepOpen && document.querySelector(`#map-overlay .mp-sec[data-sec="${sec}"] > .add-zone`);
       if (item && again) again.querySelector('.add-zone-fill').click();
       return item;
+    });
+  });
+  // A CLICK ON AN AREA'S HEADING OPENS ROOM UNDER IT FOR A SUBAREA
+  // (2026-11-28, Quentin's instruction): the add row, the one component, its
+  // fill hidden — the heading is the door. Enter adds and stays open, as
+  // every add row does. Undo deletes what it made.
+  body.querySelectorAll('.add-zone[data-add-subarea]').forEach(zone => {
+    const parentId = parseInt(zone.dataset.addSubarea);
+    const sec = zone.closest('.mp-sec');
+    const title = sec.querySelector(':scope > .mp-sec-title');
+    title.addEventListener('click', e => {
+      if (e.detail > 1 || e.target.closest('input')) return;
+      zone.querySelector('.add-zone-fill').click();
+    });
+    wireAddZone(zone, async (content, keepOpen) => {
+      const res = await apiSend('/api/areas', 'POST', { name: content, type: 'standard', parent_id: parentId });
+      if (!res.ok) { toast((await res.json().catch(() => ({}))).error || 'Could not add the subarea'); return null; }
+      const made = await res.json();
+      pushUndo(`added the subarea "${content}"`, async () => {
+        await apiSend(`/api/areas/${made.id}`, 'DELETE');
+        await refreshMap();
+      });
+      await refreshMap();
+      const again = keepOpen && document.querySelector(
+        `#map-overlay .add-zone[data-add-subarea="${parentId}"] .add-zone-fill`);
+      if (again) again.click();
+      return made;
     });
   });
   body.querySelectorAll('.add-zone[data-add-proj]').forEach(zone => {
@@ -12866,12 +12933,16 @@ function renderMap() {
       // no heading (2026-10-14, Quentin's instruction).
       rows = live + (later ? `<div class="map-someday-head"></div>${later}` : '');
     }
-    return `<section class="mp-sec" data-sec="${sec.key}"${
+    return `<section class="mp-sec${sec.depth ? ' mp-sec-sub' : ''}" data-sec="${sec.key}"${
+        sec.depth ? ` style="--mp-depth:${sec.depth}"` : ''}${
         sec.inbox ? '' : ` data-drop-area="${sec.areaId || ''}"`}>
-      <h2 class="mp-sec-title"${sec.obj ? ` data-obj="${sec.obj}"` : ''}><span class="mp-sec-name"${
-        sec.areaId ? ' title="Double-click to rename"' : ''}>${escHtml(sec.name)}</span>${
+      <h2 class="mp-sec-title"${sec.obj ? ` data-obj="${sec.obj}"` : ''}${
+        sec.areaId ? ' title="Click to add a subarea · double-click to rename"' : ''}><span class="mp-sec-name">${
+        escHtml(sec.name)}</span>${
         sec.paused ? '<span class="mp-sub">paused</span>' : ''}${
         sec.sub ? `<span class="mp-sub">${escHtml(sec.sub)}</span>` : ''}</h2>
+      ${sec.areaId ? `<div class="mp-subarea-zone">${addZoneHtml(`New subarea in ${sec.name}`, '',
+        `data-add-subarea="${sec.areaId}"`)}</div>` : ''}
       ${sec.inbox ? rows : `${rows}${addZoneHtml(`Add to ${sec.name}`, '',
         `data-add-area="${sec.obj && sec.obj.startsWith('area:') ? sec.obj.slice(5) : ''}"`)}`}
     </section>`;
@@ -12884,7 +12955,8 @@ function renderMap() {
       : 'Nothing here yet — the to-do list holds what you will do; this holds the rest.'
   }</div>`;
   body.innerHTML = `<div class="mp-page">
-    <nav class="mp-index">${secs.map(sec => `<button class="mp-idx" data-go="${sec.key}"${
+    <nav class="mp-index">${secs.map(sec => `<button class="mp-idx${sec.depth ? ' mp-idx-sub' : ''}" data-go="${sec.key}"${
+      sec.depth ? ` style="--mp-depth:${sec.depth}"` : ''}${
       sec.obj ? ` data-obj="${sec.obj}"` : ''}${sec.areaId != null ? ` data-area="${sec.areaId}" title="Drag to reorder"` : ''}${
       sec.inbox ? '' : ` data-drop-area="${sec.areaId || ''}"`}>${escHtml(sec.name)}</button>`).join('')}
       <button class="mp-add-area mp-idx-add">+ Add area</button></nav>
@@ -16786,6 +16858,16 @@ async function fileClarify(bucket, refTarget) {
         body.sent_from = clarifyView.flow === 'todo' ? 'T' : 'C';
       }
       await patch(body);
+      // SENT TO PROJECTS IS OFF THE CALENDAR (2026-11-28, Quentin's
+      // instruction): a task sent from a block's card to Projects stayed drawn
+      // on the block, because only its status moved. Its placements go (the
+      // plan's line with them, through the DELETE's own door), and the undo's
+      // snapshot puts them back.
+      if (clarifyView.flow === 'project') {
+        for (const p of (snap && snap.placements) || []) {
+          await apiSend(`/api/engage/placements/${item.id}?date=${p.date}`, 'DELETE');
+        }
+      }
       // The date that was actually WRITTEN teaches the next item — a value
       // left on screen and then cleared by the exit never learned anything.
       stickyRemember('showDate', clarifyView.showDate);
@@ -17077,6 +17159,48 @@ function clarifyPicked() {
 function clarifyTakePick(p) {
   if (clarifyView.open) clarifyApplyPick(p);
   else stripTell({ pick: p });
+}
+
+// THE PICK GOES BOTH WAYS (2026-11-28, Quentin's report: an area clicked in
+// the clarify strip did not take Projects to it). A pick made ON THE PAGE
+// reaches the sheet (clarifyTakePick, stripTell), but one made IN THE SHEET
+// (an area chip, a project from the search) only changed the sheet. The
+// assumption was that the page stands beside the sheet in one window, so the
+// person had already looked at what they picked. With the strip, the page is
+// another window and the sheet's own picks never reached it. So every pick the
+// sheet makes is SHOWN on the pick's page, wherever that page is: here, or the
+// main window the strip is working (_app_show → stripPickShow).
+// `target` is { area } (an id, 0 for General) or { projectId }.
+function clarifyShowPick(target) {
+  const pk = clarifyView.picking;
+  if (!pk || pk.flow !== 'project') return;
+  if (pk.inApp) {
+    const app = clarifyWindowApi();
+    if (app && app.app_show) app.app_show(target);
+    return;
+  }
+  mapRevealPick(target);
+}
+
+// The main window's side: the strip's sheet picked this.
+function stripPickShow(target) {
+  if (stripPick && stripPick.flow === 'project') mapRevealPick(target);
+}
+
+// Scroll Projects to an area's section or a project's row, and light it for
+// a moment. Tried again once the page has drawn, if it has not yet.
+function mapRevealPick(target, again) {
+  const body = document.getElementById('map-body');
+  const sel = target.projectId ? `.map-row[data-id="${target.projectId}"]`
+    : `.mp-sec[data-sec="${target.area ? 'a' + target.area : 'none'}"]`;
+  const el = body && body.querySelector(sel);
+  if (!el) {
+    if (!again) setTimeout(() => mapRevealPick(target, true), 400);
+    return;
+  }
+  body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
+  el.classList.add('mp-revealed');
+  setTimeout(() => el.classList.remove('mp-revealed'), 1200);
 }
 
 function clarifyApplyPick(p) {
@@ -17715,6 +17839,7 @@ function renderClarify() {
       } else {
         clarifyView.areaId = aid;
         clarifyView.domainId = null;
+        clarifyShowPick({ area: aid });
       }
       renderClarify();
     });
@@ -18035,6 +18160,7 @@ function renderClarifyProjSearch(sheet, item) {
     // on some other area would display a destination the write overrides.
     clarifyView.areaId = p.area_id || null;
     clarifyView.domainId = p.area_id ? null : (p.domain_id || null);
+    clarifyShowPick({ projectId: p.id });
     // Picking a project does NOT open the composer (Quentin, 2026-08-11).
     // It used to, whenever the project already had actions — but the composer
     // ALSO opens after filing, so ordering was asked twice per item: once
