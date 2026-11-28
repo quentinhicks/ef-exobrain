@@ -152,8 +152,17 @@ check('an unknown category files under nothing, in a colour of its own',
       plan[2]['area_id'] is None and plan[2]['color'] == storage._hash_color('ENT200'), plan[2])
 check('a plan is no weekly and no one-off block', all(s['block_id'] is None and s['day_block_id'] is None
                                                      for s in plan))
-check('a plan replaces the day: no weekly block and no one-off is in force on it',
+check('by default a plan keeps the day: the week stands around its hours',
+      any(not s.get('plan_date') for s in segs)
+      and not any(not s.get('plan_date') and any(p['start'] < s['end'] and s['start'] < p['end'] for p in plan)
+                  for s in segs), segs)
+r = client.put(f'/api/day-plan/{day}', json={'replaces': True})
+check('the switch is served', r.status_code == 200 and r.get_json()['replaces'] is True, r.get_json())
+segs = storage.block_segments_for(day)
+check('switched on, a plan replaces the day: no weekly block and no one-off is in force on it',
       all(s.get('plan_date') for s in segs), segs)
+check('a day with no plan refuses the switch',
+      client.put('/api/day-plan/2040-01-01', json={'replaces': True}).status_code == 409)
 check('nothing but the text is stored', storage.get_conn().execute(
     'SELECT COUNT(*) FROM day_block').fetchone()[0] == 1)
 check('the calendar read carries the plan', client.get(
@@ -187,6 +196,8 @@ conn.close()
 covered = lambda: {e['summary']: e['plan_covered'] for e in storage.get_gcal_events()}
 check('with no plan, no event is covered', not any(covered().values()), covered())
 client.put(f'/api/day-plan/{day}', json={'body': '9-10 COS333: Problem set'})
+check('a plan that keeps the day covers no event', not any(covered().values()), covered())
+client.put(f'/api/day-plan/{day}', json={'replaces': True})
 check('every timed event of a planned day is covered; an all-day one is not',
       covered() == {'Gym': True, 'Office hours': True, 'Holiday': False}, covered())
 check('the calendar read serves the flag', all('plan_covered' in e for e in client.get('/api/gcal').get_json()))
@@ -334,6 +345,7 @@ check('clearing the plan takes its tasks off the day, and keeps them', placed(ba
 
 # ── 7. the day beneath a plan, served while it is written ──
 p = put('3:45-4:45. Meet')
+client.put(f'/api/day-plan/{day}', json={'replaces': True})
 rows = client.get(f'/api/calendar/days?from={day}&to={day}').get_json()[day]
 check('a planned day serves the day it replaced, beside its own blocks',
       [s['label'] for s in rows['beneath']] == ['ENT200']

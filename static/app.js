@@ -1008,7 +1008,7 @@ function wirePointerDragDocument() {
     if (!pointerDrag.live) return;
     e.preventDefault();
     pointerDrag.moved = true;
-    pointerDrag.live.move(e.clientY);
+    pointerDrag.live.move(e.clientY, e);
   }, { passive: false });
 
   ['pointerup', 'pointercancel'].forEach(ev =>
@@ -1396,6 +1396,8 @@ function renderDayPlanSheet(p) {
     <div class="cl-head">
       <span class="cl-eyebrow">Plan</span><span class="dp-day">${escHtml(name)}</span>
       <span class="cl-spacer"></span>
+      <button class="dp-replaces${p.replaces ? ' active' : ''}" id="dp-replaces" aria-pressed="${!!p.replaces}"
+        title="On: the plan replaces the day's blocks and events. Off: it takes only the hours it names.">Replaces day</button>
       <button class="modal-close-btn" id="dp-close">✕</button>
     </div>
     ${mdFieldHtml('dp-text', 'id="dp-text" spellcheck="false"', p.body, DP_EXAMPLE)}
@@ -1403,7 +1405,8 @@ function renderDayPlanSheet(p) {
       Indent a line to nest it. A line starting with <span class="dp-code">*</span> is a task on the block
       above it — a real to-do, given a short id in brackets as you type; wrap it in ~~ … ~~ when it is done.
       A line like <span class="dp-code dph-frame">3:45-6. @ STOKES.</span> anywhere in the plan marks where
-      you have to be. The plan replaces the day's blocks and events; an action placed on the day is written
+      you have to be. The plan takes the hours it names; switch on Replaces day (or click the date's circle)
+      to have it replace the day's blocks and events instead. An action placed on the day is written
       under the line over it. Start a line with ! to make it a photo gate (!12-12:10 Photo of Q1–4 on paper):
       send photos in that window from Now, Claude judges them, and the line locks when the window opens.</div>
     <div class="dp-skipped" id="dp-skipped"></div>
@@ -1414,6 +1417,11 @@ function renderDayPlanSheet(p) {
   wireNotesAutosave(ta, body => saveDayPlan(d, body));
   paintDayPlanSheet(p);
   sheet.querySelector('#dp-close').addEventListener('click', () => closeDayPlan());
+  sheet.querySelector('#dp-replaces').addEventListener('click', async () => {
+    await dayPlanFlush(d);
+    if (!isPlannedDay(d)) { toast('Write a plan first'); return; }
+    await setPlanReplaces(d, !dayPlanOf(d).replaces);
+  });
   sheet.querySelector('#dp-clear').addEventListener('click', clearDayPlan);
   ta.focus();
 }
@@ -1513,6 +1521,21 @@ async function saveDayPlan(d, body) {
 async function refreshAfterPlanWrite(undo) {
   state.gcalEvents = await apiGet('/api/gcal', state.gcalEvents);
   await (undo ? refreshAfterUndo() : refreshVisible());
+}
+
+// Whether a day's plan replaces its blocks and events, undoable.
+async function setPlanReplaces(d, on, undo) {
+  const res = await apiSend(`/api/day-plan/${d}`, 'PUT', { replaces: on }).catch(() => null);
+  if (!res || !res.ok) { toast('Could not switch the plan'); return; }
+  const p = await res.json();
+  if (calWeek.days[d]) calWeek.days[d].plan = Object.assign(calWeek.days[d].plan || {}, { replaces: p.replaces });
+  if (!undo) pushUndo(on ? 'Plan replaces the day' : 'Plan keeps the day', () => setPlanReplaces(d, !on, true));
+  else toast('Undone');
+  if (dayPlanSheet.open && dayPlanSheet.date === d) {
+    const b = document.getElementById('dp-replaces');
+    if (b) { b.classList.toggle('active', p.replaces); b.setAttribute('aria-pressed', p.replaces); }
+  }
+  await refreshAfterPlanWrite(undo);
 }
 
 async function restoreDayPlan(d, body) {
@@ -1679,9 +1702,11 @@ function initBlockBarDrag(layer, dateStr, geo) {
       const slop = touch ? 0 : 5;
       if (touch) bar.dataset.lpDragged = '1';
 
-      function onMove(clientY) {
+      const groupId = dayBlockId ? groupOfDayBlock(dayBlockId) : null;
+      function onMove(clientY, ev) {
         if (!moved && Math.abs(clientY - startY) < slop) return;
         moved = true;
+        if (groupId) calGroupsOver(ev);
         const deltaMin = Math.round(((clientY - startY) / bodyPx) * span / 5) * 5;
         if (mode === 'move') {
           const len = origEnd - origStart;
@@ -1695,8 +1720,10 @@ function initBlockBarDrag(layer, dateStr, geo) {
         g.place(blockEl, curS, curE);
       }
 
-      async function onUp() {
+      async function onUp(clientY, ev) {
         document.body.style.cursor = '';
+        // A grouping's block dropped on the staging goes back there.
+        if (groupId && moved && calGroupsOver(ev, true)) { await groupFloat(groupId); return; }
         if (!moved || (curS === origStart && curE === origEnd)) { g.repaint(); return; }
         if (dayBlockId) {
           await undoableDayBlockMove(dayBlockId, curS, curE);
@@ -2879,6 +2906,7 @@ async function refreshCalWeek() {
       fill('plan_gates', (r, d) => (r && r.date === d && Array.isArray(r.plan_gates) ? r.plan_gates : null))(rows);
     }),
     refreshCalTasks(start),
+    refreshGroups(),
   ]);
   // A lit-up category's count is of these segments, so it is re-counted.
   if (calPin.cat || calPin.key) paintCalPin();
@@ -3206,7 +3234,9 @@ function renderCalWeek() {
     const on = d === today;
     const open = dayPlanSheet.open && dayPlanSheet.date === d;
     return `<button class="wk-day${on ? ' wk-today' : ''}${open ? ' wk-day-planning' : ''}${
-      isPlannedDay(d) ? ' wk-day-planned' : ''}" data-wk="day" data-date="${d}" title="Plan this day">
+      isPlannedDay(d) ? ' wk-day-planned' : ''}${isPlannedDay(d) && dayPlanOf(d).replaces ? ' wk-day-replaces' : ''}" data-wk="day" data-date="${d}" title="${
+      isPlannedDay(d) ? (dayPlanOf(d).replaces ? 'The plan replaces this day — click the date to keep its blocks and events'
+        : 'The plan keeps this day’s blocks and events — click the date to have it replace them') : 'Plan this day'}">
       <span class="wk-dow">${weekdayOf(new Date(d + 'T12:00:00')).name.toUpperCase()}</span>
       <span class="wk-num">${new Date(d + 'T12:00:00').getDate()}</span></button>`;
   }).join('');
@@ -3602,6 +3632,7 @@ const calFilter = stripMenu({
           <button class="chip" data-wk="add-event" title="Add an event to Google Calendar">+ Event</button>
           <button class="chip" data-wk="gcal" title="Google Calendar itself (Ctrl+Alt+G)">Google ↗</button>
           <button class="chip" data-wk="refresh" title="Refresh the calendar feed">${WK_SVG.refresh} Refresh</button>
+          <button class="chip${calGroupsOn() ? ' on' : ''}" data-wk="groups" title="Blocks staged beside the calendar">Groupings</button>
           ${t.fetchFailed ? '<span class="fetch-failed wk-fetch">Last fetch failed</span>' : ''}
         </div>` },
       { title: 'View', chips: pickChipsHtml([{ value: 'week', label: 'Week' }, { value: 'four', label: '4 days' }],
@@ -3718,13 +3749,21 @@ function initCalWeek() {
       // A DAY HEADER OPENS ITS PLAN (2026-10-28, Quentin's "Calendar Plan"
       // design), on the week and the one day alike. Opening the day itself is
       // the header's menu (wkRestoreMenu) and Day | Week.
-      await openDayPlan(a.dataset.date);
+      // ITS CIRCLE, on a planned day, switches whether the plan REPLACES the
+      // day (2026-11-28, Quentin's instruction); off, it takes only its hours.
+      if (e.target.closest('.wk-num') && isPlannedDay(a.dataset.date)) {
+        await setPlanReplaces(a.dataset.date, !dayPlanOf(a.dataset.date).replaces);
+      } else await openDayPlan(a.dataset.date);
     } else if (act === 'add-event') {
       openEvSheet();
     } else if (act === 'gcal') {
       openGoogleCalendar();
     } else if (act === 'refresh') {
       await refreshCalendar();
+    } else if (act === 'groups') {
+      localStorage.setItem('calGroups', calGroupsOn() ? '0' : '1');
+      paintCalGroupsClass();
+      calFilter.render();
     } else if (act === 'event') {
       // Its read-out, at once: the task card moved to the right-click, so
       // there is no double-click left to wait out.
@@ -4212,10 +4251,203 @@ async function removeDayBlock(id) {
 
 // Its one day-level verb. The date is the ROW's own, never the viewed day, so
 // the verb is the same wherever the block is drawn.
-registerObjectVerbs('dayblock', (kind, id) => kind !== 'dayblock' ? [] : [
-  { label: 'Remove from this date', danger: true, cancel: true,
-    run: () => removeDayBlock(parseInt(id)) },
-]);
+registerObjectVerbs('dayblock', (kind, id) => {
+  if (kind !== 'dayblock') return [];
+  const gid = groupOfDayBlock(parseInt(id));
+  return gid ? [{ label: 'Back to groupings', run: () => groupFloat(gid) }] : [
+    { label: 'Remove from this date', danger: true, cancel: true,
+      run: () => removeDayBlock(parseInt(id)) },
+  ];
+});
+
+// ── GROUPINGS: blocks staged beside the calendar (2026-11-28) ──
+//
+// Quentin's design "Calendar Staging". A grouping is a block not yet on a
+// day: a name ("COS333: A4" — the category before the colon, its colour the
+// server's), a length, and the to-dos it carries. Dragged onto a day it IS a
+// day block, its to-dos placed on it (storage.place_group); dragged back, or
+// "Back to groupings" on its menu, it floats again with whatever the block
+// held (storage.float_group). The panel stands right of the week on a wide
+// window and under it on a phone, shown per device (`calGroups`). Every
+// write here ships its inverse.
+function calGroupsOn() {
+  const v = localStorage.getItem('calGroups');
+  return v == null ? SETTINGS_WIDE.matches : v === '1';
+}
+
+function paintCalGroupsClass() {
+  const ov = document.getElementById('cal-overlay');
+  if (ov) ov.classList.toggle('cal-groups-on', calGroupsOn());
+}
+
+function groupOfDayBlock(id) {
+  const g = (state.groups || []).find(x => x.placed && x.placed.id === id);
+  return g ? g.id : null;
+}
+
+async function refreshGroups() {
+  state.groups = await apiGet('/api/groups', state.groups || []);
+  renderCalGroups();
+}
+
+function groupMinutes(m) {
+  const h = Math.floor(m / 60), r = m % 60;
+  return `${h ? h + 'h' : ''}${h && r ? ' ' : ''}${r ? r + 'm' : ''}`;
+}
+
+function renderCalGroups() {
+  const host = document.getElementById('cal-groups');
+  if (!host) return;
+  paintCalGroupsClass();
+  const floating = (state.groups || []).filter(g => !g.placed);
+  host.innerHTML = `<div class="cg-head"><span class="cg-title">Groupings</span>
+      <button class="cg-new" data-cg="new">+ New</button></div>
+    ${floating.map(g => {
+      const title = g.category ? g.label.slice(g.label.indexOf(':') + 1).trim() : g.label;
+      return `<div class="cg-group" data-group="${g.id}"
+        style="--cg-color:${g.color};min-height:${Math.max(16, Math.round(g.dur_min / 60 * WK_HOUR_PX) - 1)}px">
+        <div class="cg-row">
+          ${g.category ? `<span class="cg-cat">${escHtml(g.category)}</span>` : ''}
+          <input class="cg-name" value="${escHtml(title)}" aria-label="Grouping name">
+          <button class="cg-step" data-cg="less" title="15 minutes shorter">−</button>
+          <span class="cg-dur">${groupMinutes(g.dur_min)}</span>
+          <button class="cg-step" data-cg="more" title="15 minutes longer">+</button>
+          <button class="cg-step" data-cg="delete" title="Delete this grouping">×</button>
+        </div>
+        ${g.tasks.map(t => `<div class="cg-task"><span class="cg-dot"></span>
+          <span class="cg-task-text">${escHtml(t.content)}</span>
+          <button class="cg-x" data-cg="untask" data-item="${t.id}" title="Take it out of this grouping">×</button></div>`).join('')}
+        ${addZoneHtml(`Add a to-do to ${title}`, '', 'data-cg-add="1"')}
+      </div>`;
+    }).join('')}
+    ${floating.length ? '' : '<div class="cg-none">Every grouping is on the calendar. Drag one back here to float it.</div>'}`;
+  wireCalGroups(host);
+}
+
+// A WRITE with its inverse: `run` makes the change, `back` puts it back.
+async function groupWrite(label, run, back) {
+  const res = await run();
+  if (res && res.ok === false) {
+    toast((await res.json().catch(() => ({}))).error || 'Could not change that grouping');
+    return null;
+  }
+  pushUndo(label, async () => { await back(res); await refreshAfterUndo(); await refreshGroups(); });
+  await refreshGroups();
+  return res;
+}
+
+function groupPatch(g, fields, label) {
+  const prev = {};
+  Object.keys(fields).forEach(k => { prev[k] = g[k]; });
+  return groupWrite(label, () => apiSend(`/api/groups/${g.id}`, 'PATCH', fields),
+    () => apiSend(`/api/groups/${g.id}`, 'PATCH', prev));
+}
+
+async function groupPlace(id, date, minute) {
+  await groupWrite('placed a grouping',
+    () => apiSend(`/api/groups/${id}/place`, 'POST', { date, start_min: minute }),
+    () => apiSend(`/api/groups/${id}/float`, 'POST'));
+  if (calWeek.on) await refreshCalWeek();
+}
+
+async function groupFloat(id) {
+  const g = (state.groups || []).find(x => x.id === id);
+  const at = g && g.placed;
+  await groupWrite('took a grouping off the calendar',
+    () => apiSend(`/api/groups/${id}/float`, 'POST'),
+    () => at && apiSend(`/api/groups/${id}/place`, 'POST', { date: at.date, start_min: at.start_min }));
+  if (calWeek.on) await refreshCalWeek();
+}
+
+// Over the staging (and lit while a drag is over it). `done` clears the lit.
+function calGroupsOver(ev, done) {
+  const host = document.getElementById('cal-groups');
+  if (!host || !ev) return false;
+  const r = host.getBoundingClientRect();
+  const over = calGroupsOn() && ev.clientX >= r.left && ev.clientX <= r.right
+    && ev.clientY >= r.top && ev.clientY <= r.bottom;
+  host.classList.toggle('cg-over', over && !done);
+  return over;
+}
+
+function wireCalGroups(host) {
+  const byId = id => (state.groups || []).find(g => g.id === id);
+  host.querySelector('[data-cg="new"]').addEventListener('click', () => groupWrite('added a grouping',
+    () => apiSend('/api/groups', 'POST', { label: 'New grouping', dur_min: 60 }),
+    async res => { const made = await res.clone().json(); return apiSend(`/api/groups/${made.id}`, 'DELETE'); }));
+  host.querySelectorAll('.cg-group').forEach(el => {
+    const g = byId(parseInt(el.dataset.group));
+    if (!g) return;
+    const name = el.querySelector('.cg-name');
+    name.addEventListener('change', () => {
+      const v = name.value.trim();
+      if (!v) { name.value = g.category ? g.label.slice(g.label.indexOf(':') + 1).trim() : g.label; return; }
+      groupPatch(g, { label: g.category ? `${g.category}: ${v}` : v }, 'renamed a grouping');
+    });
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); });
+    el.querySelector('[data-cg="less"]').addEventListener('click', () => {
+      if (g.dur_min > 15) groupPatch(g, { dur_min: g.dur_min - 15 }, 'shortened a grouping');
+    });
+    el.querySelector('[data-cg="more"]').addEventListener('click', () => {
+      if (g.dur_min < 16 * 60) groupPatch(g, { dur_min: g.dur_min + 15 }, 'lengthened a grouping');
+    });
+    el.querySelector('[data-cg="delete"]').addEventListener('click', () => groupWrite(`deleted "${g.label}"`,
+      () => apiSend(`/api/groups/${g.id}`, 'DELETE'),
+      () => apiSend('/api/groups', 'POST', { id: g.id, label: g.label, dur_min: g.dur_min,
+                                             tasks: g.tasks.map(t => t.id) })));
+    el.querySelectorAll('[data-cg="untask"]').forEach(b => b.addEventListener('click', () => {
+      const item = parseInt(b.dataset.item);
+      const pos = g.tasks.findIndex(t => t.id === item);
+      groupWrite('took a to-do out of a grouping',
+        () => apiSend(`/api/groups/${g.id}/tasks/${item}`, 'DELETE'),
+        () => apiSend(`/api/groups/${g.id}/tasks`, 'POST', { item_id: item, position: pos }));
+    }));
+    // A to-do added here is an ordinary active to-do, carried by the grouping.
+    wireAddZone(el.querySelector('.add-zone'), async content => {
+      const res = await apiSend('/api/inbox', 'POST', { content, status: 'active' }).catch(() => null);
+      if (!res || !res.ok) { toast('Could not add that'); return null; }
+      const item = await res.json();
+      await apiSend(`/api/inbox/${item.id}`, 'PATCH', { status: 'active' });
+      return groupWrite(`added "${content}"`,
+        () => apiSend(`/api/groups/${g.id}/tasks`, 'POST', { item_id: item.id }),
+        () => apiSend(`/api/inbox/${item.id}`, 'DELETE'));
+    });
+    // DRAGGED ONTO A DAY: a ghost in the column under the pointer, at the
+    // quarter hour where the box's top would land, naming its hours.
+    onPointerDrag(el, { keepClick: true, start(e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return null;
+      if (e.target.closest('input, button, .add-zone')) return null;
+      const grab = (e.clientY - el.getBoundingClientRect().top) / WK_HOUR_PX * 60;
+      let at = null;
+      const clear = () => document.querySelectorAll('.cg-ghost').forEach(x => x.remove());
+      el.classList.add('cg-dragging');
+      return {
+        move: (y, ev) => {
+          calGroupsOver(ev);
+          const hit = ev && document.elementFromPoint(ev.clientX, ev.clientY);
+          const col = hit && hit.closest('#cal-week .wk-col[data-date]');
+          clear();
+          at = col ? { col, ...wkColAt(col, ev.clientY, grab) } : null;
+          if (!at) return;
+          const rg = calWeek.range;
+          const base = at.date === col.dataset.date ? 0 : DAY_MIN;
+          const top = Math.round((at.minute + base - rg.start) / 60 * WK_HOUR_PX);
+          const ghost = document.createElement('div');
+          ghost.className = 'cg-ghost';
+          ghost.style.cssText = `top:${top}px;height:${Math.round(g.dur_min / 60 * WK_HOUR_PX)}px;--cg-color:${g.color}`;
+          ghost.textContent = `${hhmmToAmPm(clockHHMM(at.minute))}–${hhmmToAmPm(clockHHMM((at.minute + g.dur_min) % DAY_MIN))}`;
+          col.appendChild(ghost);
+        },
+        end: async (y, ev) => {
+          clear();
+          el.classList.remove('cg-dragging');
+          calGroupsOver(ev, true);
+          if (at) await groupPlace(g.id, at.date, at.minute);
+        },
+      };
+    } });
+  });
+}
 
 // The common case: a PATCH whose inverse is the same PATCH with the values
 // the item had before. `fields` is the list of keys being changed.
@@ -17309,12 +17541,20 @@ function calPickFrom(el, e) {
              label: (label && label.textContent.trim()) || 'Block' };
   }
   if (!el.classList.contains('wk-col')) return null;
-  const r = el.getBoundingClientRect(), rg = calWeek.range;
-  let minute = rg.start + Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) * (rg.end - rg.start);
-  let date = el.dataset.date;
-  minute = Math.round(minute / 15) * 15;
+  return { ...wkColAt(el, e.clientY), label: 'At' };
+}
+
+// WHERE IN A WEEK COLUMN a pointer is: its date and the quarter hour, a
+// minute past midnight belonging to the next date. Asked by a pick and by a
+// grouping's drop alike. `less` is minutes to take off first (where in a
+// dragged box it was grabbed).
+function wkColAt(col, clientY, less) {
+  const r = col.getBoundingClientRect(), rg = calWeek.range;
+  let minute = rg.start + Math.min(1, Math.max(0, (clientY - r.top) / r.height)) * (rg.end - rg.start) - (less || 0);
+  minute = Math.max(rg.start, Math.round(minute / 15) * 15);
+  let date = col.dataset.date;
   if (minute >= DAY_MIN) { date = localDatePlusDays(date, 1); minute -= DAY_MIN; }
-  return { date, minute, label: 'At' };
+  return { date, minute };
 }
 
 // While picking, a click on what the flow picks is the pick and nothing else:

@@ -5247,6 +5247,70 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
   #cal-overlay.cal-wk { max-width: min(1600px, calc(100vw - 32px)); }
 }
 #cal-overlay:not(.cal-wk) #cal-week { display: none; }
+
+/* GROUPINGS, STAGED BESIDE THE WEEK (2026-11-28, Quentin's design "Calendar
+   Staging"). A column right of the week on a wide window, the lower part of
+   the page on a phone — only WHERE it stands differs; it is shown per
+   device (calGroupsOn). A grouping is drawn at its length, at the week's
+   hour height, in its category's tint. */
+#cal-groups { display: none; }
+#cal-overlay.cal-wk.cal-groups-on #cal-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: absolute;
+  overflow: auto;
+  padding: 16px;
+  background: var(--surface-mid);
+  border-left: 1px solid var(--border-soft);
+  box-sizing: border-box;
+  z-index: 2;
+}
+#cal-groups.cg-over { background: var(--surface-2); }
+@media (min-width: 900px) {
+  #cal-overlay.cal-wk.cal-groups-on #cal-week { margin-right: 300px; }
+  #cal-overlay.cal-wk.cal-groups-on #cal-groups { top: 0; right: 0; bottom: 0; width: 300px; }
+}
+@media (max-width: 899px) {
+  #cal-overlay.cal-wk.cal-groups-on #cal-week { margin-bottom: 40vh; }
+  #cal-overlay.cal-wk.cal-groups-on #cal-groups { left: 0; right: 0; bottom: 0; height: 40vh;
+    border-left: none; border-top: 1px solid var(--border-soft); }
+}
+.cg-head { display: flex; align-items: center; gap: 8px; }
+.cg-title { flex: 1; font: 600 11.5px var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--text-secondary); }
+.cg-new { color: var(--accent); font-size: 12.5px; padding: 2px 6px; border-radius: 5px; }
+.cg-new:hover { background: var(--surface-2); }
+.cg-group {
+  flex: none;
+  box-sizing: border-box;
+  padding: 2px 5px 4px;
+  background: color-mix(in srgb, var(--cg-color) 22%, var(--surface));
+  box-shadow: inset 0 1px 0 var(--surface);
+  cursor: grab;
+  touch-action: pan-y;
+}
+.cg-group.cg-dragging { opacity: .35; }
+.cg-row { display: flex; align-items: center; gap: 4px; min-height: 15px; }
+.cg-cat { font-size: 11px; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
+.cg-name { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 0;
+  font: inherit; font-size: 11px; color: var(--text-primary); }
+.cg-step, .cg-x { font: 11px var(--font-mono); color: var(--text-secondary); padding: 0 3px; }
+.cg-step:hover, .cg-x:hover { color: var(--text-primary); }
+.cg-dur { font: 11px var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
+.cg-task { display: flex; align-items: center; gap: 5px; min-height: 13px; font-size: 10.5px;
+  color: var(--text-primary); }
+.cg-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--text-secondary); flex: none; }
+.cg-task-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cg-group .add-zone-fill { min-height: 10px; }
+.cg-group .add-zone-input { font-size: 11px; }
+.cg-none { font-size: 12px; color: var(--text-secondary); padding: 4px 0; }
+.cg-ghost {
+  position: absolute; left: 0; right: 0; z-index: 4; pointer-events: none; box-sizing: border-box;
+  border: 1.5px dashed var(--cg-color);
+  background: color-mix(in srgb, var(--cg-color) 12%, transparent);
+  padding: 1px 5px; font: 10px var(--font-mono); color: var(--text-primary);
+}
 #cal-overlay.cal-wk #right-panel,
 #cal-overlay.cal-wk #cal-strips { display: none; }
 
@@ -5754,6 +5818,12 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
 }
 .wk-ghost-ev b { font-weight: 600; }
 .wk-day-planned .wk-num { box-shadow: 0 0 0 1px var(--text-secondary); }
+.wk-day-replaces .wk-num { background: var(--text-secondary); color: var(--surface); }
+.dp-replaces {
+  font: inherit; font-size: 12px; padding: 3px 9px; margin-right: 8px; border-radius: 999px;
+  border: 1px solid var(--text-secondary); background: none; color: var(--text-secondary); cursor: pointer;
+}
+.dp-replaces.active { background: var(--text-secondary); color: var(--surface); }
 
 .dp-day { font-size: 14px; font-weight: 600; color: var(--text-primary); }
 /* THE PLAN AS WRITTEN: monospace, wrapped, no scrollbar (the same design). */

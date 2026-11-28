@@ -1489,6 +1489,31 @@ def init_db():
             description TEXT NOT NULL DEFAULT '',
             created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )''')
+    # GROUPINGS, STAGED BESIDE THE CALENDAR (2026-11-28, Quentin's design
+    # "Calendar Staging"): a block not yet on a day — a name ("COS333: A4"),
+    # a length, and the to-dos it carries while it floats. Placing one makes
+    # an ordinary day_block (group_id names the grouping) and moves its to-dos
+    # onto that block as placements; floating it back reverses both. One store
+    # at a time holds the to-dos, so nothing has to agree with anything.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS block_group (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            label      TEXT NOT NULL,
+            dur_min    INTEGER NOT NULL DEFAULT 60,
+            position   INTEGER,
+            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        )''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS block_group_task (
+            group_id INTEGER NOT NULL REFERENCES block_group(id),
+            item_id  INTEGER NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (group_id, item_id)
+        )''')
+    try:
+        conn.execute('SELECT group_id FROM day_block LIMIT 1')
+    except Exception:
+        conn.execute('ALTER TABLE day_block ADD COLUMN group_id INTEGER')
     # A DAY'S PLAN, AS TEXT (2026-10-28, Quentin's design "Calendar Plan"):
     # one row per date, the text he wrote. Its blocks are never stored —
     # block_segments_for parses it (day_plan.py) on every read, so editing a
@@ -1500,6 +1525,11 @@ def init_db():
             body       TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
         )''')
+    # A PLAN REPLACES THE DAY ONLY WHEN ASKED (2026-11-28, Quentin's
+    # instruction): `replaces` off, the plan takes only the hours it names and
+    # the day's blocks and events stand around it; on, it is the whole day.
+    if 'replaces' not in {r[1] for r in conn.execute('PRAGMA table_info(day_plan)')}:
+        conn.execute('ALTER TABLE day_plan ADD COLUMN replaces INTEGER NOT NULL DEFAULT 0')
     # A PHOTO GATE (2026-10-30, Quentin's instruction): a `!` line in a day's
     # plan (day_plan.gate_lines), as committed. The plan's text is the source;
     # this row is the commitment projected from it — written provisionally on
@@ -3340,6 +3370,7 @@ def block_segments_for(date_str, with_cancelled=False, plan=True):
             if end <= 0:
                 continue
             out.append({'block_id': None, 'day_block_id': r['id'], 'area_id': r['area_id'],
+                        'group_id': r['group_id'],
                         'domain_id': r['domain_id'], 'label': r['label'],
                         'start': start, 'end': end, 'date': on_date,
                         'overridden': False, 'cancelled': False,
@@ -3414,10 +3445,12 @@ def _under_day_blocks(segs):
 
 # ── A day's plan (the day_plan table): read as text, drawn as blocks ──
 
+# The dates whose plan REPLACES the day (`day_plan.replaces`); a plan
+# without it only takes the hours it names (_under_day_blocks, layer 2).
 def _planned_dates(conn, dates):
     marks = ', '.join('?' * len(dates))
     return {r['date'] for r in conn.execute(
-        f'SELECT date FROM day_plan WHERE date IN ({marks})', tuple(dates))}
+        f'SELECT date FROM day_plan WHERE replaces = 1 AND date IN ({marks})', tuple(dates))}
 
 
 # THE COLOUR OF A NAME (2026-11-20, Quentin's design "Calendar To-dos": a plan
@@ -3537,12 +3570,13 @@ def _plan_segments(conn, on_date, offset):
 # read, and its @ frames — each with its colour (the name rule) and tasks.
 def get_day_plan(ymd):
     conn = get_conn()
-    row = conn.execute('SELECT body FROM day_plan WHERE date = ?', (ymd,)).fetchone()
+    row = conn.execute('SELECT body, replaces FROM day_plan WHERE date = ?', (ymd,)).fetchone()
     body = row['body'] if row else ''
+    replaces = bool(row and row['replaces'])
     P = day_plan.parse(body)
     groups = _plan_names(conn)[2] if P['frames'] else None
     conn.close()
-    return {'date': ymd, 'body': body, 'skipped': P['skipped'],
+    return {'date': ymd, 'body': body, 'replaces': replaces, 'skipped': P['skipped'],
             'frames': [{'start': f['start'], 'end': f['end'], 'label': f['label'],
                         'line': f['line'], 'color': _name_color(groups, f['label']),
                         'tasks': _plan_tasks(f)} for f in P['frames']]}
@@ -3574,6 +3608,15 @@ def set_day_plan(ymd, body, base=None, guard=None):
     out = get_day_plan(ymd)
     out['complete'] = complete
     return out
+
+
+# Switch whether a day's plan replaces the day; False when there is no plan.
+def set_day_plan_replaces(ymd, on):
+    conn = get_conn()
+    n = conn.execute('UPDATE day_plan SET replaces = ? WHERE date = ?', (1 if on else 0, ymd)).rowcount
+    conn.commit()
+    conn.close()
+    return bool(n)
 
 
 def _plan_store(conn, ymd, body):
@@ -4643,7 +4686,7 @@ def _local_span(start_iso, end_iso):
 # = a timed event starting on a planned date, or one that last night's plan
 # tail overlaps; an all-day event never is.
 def _mark_plan_covered(conn, events):
-    planned = {r['date'] for r in conn.execute('SELECT date FROM day_plan')}
+    planned = {r['date'] for r in conn.execute('SELECT date FROM day_plan WHERE replaces = 1')}
     tails = {}
     for e in events:
         e['plan_covered'] = False
@@ -5358,14 +5401,29 @@ def create_day_block(ymd, start_min, end_min, label, color, area_id=None, domain
     return get_day_block(row_id)
 
 
+# A BLOCK'S TASKS GO WHERE IT GOES (2026-11-28): a block's tasks are what is
+# placed at its START with no event anchor (wkTasksAt), so moving the block
+# used to leave them behind at the old minute. They move with it now — same
+# date only, since another date is another day's list. A grouping's length
+# is its block's, so a block stretched on the calendar keeps that length.
 def update_day_block(id, fields):
     updates = {k: fields[k] for k in DAY_BLOCK_FIELDS if k in fields}
     if 'area_id' in fields or 'domain_id' in fields:
         updates.update(filing_updates(fields.get('area_id'), fields.get('domain_id')))
     if updates:
         conn = get_conn()
+        before = conn.execute('SELECT * FROM day_block WHERE id = ?', (id,)).fetchone()
         sets = ', '.join(f'{k} = ?' for k in updates)
         conn.execute(f'UPDATE day_block SET {sets} WHERE id = ?', list(updates.values()) + [id])
+        if (before and 'start_min' in updates and int(updates['start_min']) != before['start_min']
+                and updates.get('date', before['date']) == before['date']):
+            conn.execute('UPDATE engage_placement SET minute = ? WHERE date = ? AND minute = ? '
+                         'AND anchor IS NULL', (int(updates['start_min']), before['date'],
+                                                before['start_min']))
+        after = conn.execute('SELECT * FROM day_block WHERE id = ?', (id,)).fetchone()
+        if after and after['group_id']:
+            conn.execute('UPDATE block_group SET label = ?, dur_min = ? WHERE id = ?',
+                         (after['label'], after['end_min'] - after['start_min'], after['group_id']))
         conn.commit()
         conn.close()
     return get_day_block(id)
@@ -5376,6 +5434,153 @@ def delete_day_block(id):
     conn.execute('DELETE FROM day_block WHERE id = ?', (id,))
     conn.commit()
     conn.close()
+
+
+# ── GROUPINGS (block_group; see init_db) ──────────────────────────
+
+# Its colour is the server's, read off the category the way a plan line's
+# is (_name_color) — the panel never re-derives one.
+def _group_row(conn, g, names=None):
+    names = names or _plan_names(conn)
+    label = g['label']
+    cat = label.split(':', 1)[0].strip() if ':' in label else ''
+    color = _name_color(names[2], cat or label)
+    tasks = [dict(r) for r in conn.execute(
+        'SELECT i.id, i.content FROM block_group_task t JOIN inbox_item i ON i.id = t.item_id '
+        'WHERE t.group_id = ? ORDER BY t.position, t.rowid', (g['id'],))]
+    placed = conn.execute('SELECT id, date, start_min, end_min FROM day_block WHERE group_id = ?',
+                          (g['id'],)).fetchone()
+    return dict(g, tasks=tasks, color=color, category=cat, placed=dict(placed) if placed else None)
+
+
+def get_groups():
+    conn = get_conn()
+    names = _plan_names(conn)
+    rows = [_group_row(conn, g, names) for g in conn.execute(
+        'SELECT * FROM block_group ORDER BY position IS NULL, position, id')]
+    conn.close()
+    return rows
+
+
+def get_group(id):
+    conn = get_conn()
+    g = conn.execute('SELECT * FROM block_group WHERE id = ?', (id,)).fetchone()
+    row = _group_row(conn, g) if g else None
+    conn.close()
+    return row
+
+
+# `id` and `tasks` come only from an undo replaying a delete.
+def create_group(label, dur_min, id=None, tasks=()):
+    conn = get_conn()
+    cur = conn.execute('INSERT INTO block_group (id, label, dur_min) VALUES (?, ?, ?)',
+                       (id or None, label, int(dur_min)))
+    gid = id or cur.lastrowid
+    for n, item_id in enumerate(tasks):
+        conn.execute('INSERT OR IGNORE INTO block_group_task (group_id, item_id, position) VALUES (?, ?, ?)',
+                     (gid, item_id, n))
+    conn.commit()
+    conn.close()
+    return get_group(gid)
+
+
+def update_group(id, fields):
+    conn = get_conn()
+    for k in ('label', 'dur_min'):
+        if k in fields:
+            conn.execute(f'UPDATE block_group SET {k} = ? WHERE id = ?', (fields[k], id))
+    # A placed grouping IS its block: a new name or length is the block's too.
+    b = conn.execute('SELECT * FROM day_block WHERE group_id = ?', (id,)).fetchone()
+    if b and 'label' in fields:
+        conn.execute('UPDATE day_block SET label = ? WHERE id = ?', (fields['label'], b['id']))
+    if b and 'dur_min' in fields:
+        conn.execute('UPDATE day_block SET end_min = ? WHERE id = ?',
+                     (b['start_min'] + int(fields['dur_min']), b['id']))
+    conn.commit()
+    conn.close()
+    return get_group(id)
+
+
+def delete_group(id):
+    conn = get_conn()
+    conn.execute('DELETE FROM block_group_task WHERE group_id = ?', (id,))
+    conn.execute('DELETE FROM block_group WHERE id = ?', (id,))
+    conn.commit()
+    conn.close()
+
+
+def group_add_task(id, item_id, position=None):
+    conn = get_conn()
+    if position is None:
+        position = conn.execute('SELECT COALESCE(MAX(position), -1) + 1 FROM block_group_task '
+                                'WHERE group_id = ?', (id,)).fetchone()[0]
+    conn.execute('INSERT OR REPLACE INTO block_group_task (group_id, item_id, position) VALUES (?, ?, ?)',
+                 (id, item_id, position))
+    conn.commit()
+    conn.close()
+    return get_group(id)
+
+
+def group_remove_task(id, item_id):
+    conn = get_conn()
+    conn.execute('DELETE FROM block_group_task WHERE group_id = ? AND item_id = ?', (id, item_id))
+    conn.commit()
+    conn.close()
+    return get_group(id)
+
+
+# ON A DAY: an ordinary day block, its colour and area read off the name's
+# category the way a plan line's are; the to-dos go onto it as placements.
+def place_group(id, ymd, start_min):
+    conn = get_conn()
+    g = conn.execute('SELECT * FROM block_group WHERE id = ?', (id,)).fetchone()
+    if not g:
+        conn.close()
+        return None
+    conn.execute('DELETE FROM day_block WHERE group_id = ?', (id,))
+    areas, _, groups = _plan_names(conn)
+    cat = g['label'].split(':', 1)[0].strip() if ':' in g['label'] else ''
+    area_id, domain_id = areas.get(cat.lower(), (None, None)) if cat else (None, None)
+    f = filing_updates(area_id, None if area_id else domain_id)
+    start = int(start_min)
+    conn.execute('INSERT INTO day_block (date, start_min, end_min, label, color, area_id, domain_id, group_id)'
+                 ' VALUES (?,?,?,?,?,?,?,?)', (ymd, start, start + g['dur_min'], g['label'],
+                                               _name_color(groups, cat or g['label']),
+                                               f['area_id'], f['domain_id'], id))
+    for t in conn.execute('SELECT item_id FROM block_group_task WHERE group_id = ? ORDER BY position',
+                          (id,)).fetchall():
+        conn.execute('INSERT OR REPLACE INTO engage_placement (date, item_id, minute, anchor) '
+                     'VALUES (?, ?, ?, NULL)', (ymd, t['item_id'], start))
+        _plan_placed(conn, ymd, t['item_id'])
+    conn.execute('DELETE FROM block_group_task WHERE group_id = ?', (id,))
+    conn.commit()
+    conn.close()
+    return get_group(id)
+
+
+# BACK TO THE STAGING: what the block carries at its start comes back as the
+# grouping's to-dos (a task added on the calendar included), and the block
+# goes.
+def float_group(id):
+    conn = get_conn()
+    b = conn.execute('SELECT * FROM day_block WHERE group_id = ?', (id,)).fetchone()
+    if b:
+        items = [r['item_id'] for r in conn.execute(
+            'SELECT item_id FROM engage_placement WHERE date = ? AND minute = ? AND anchor IS NULL',
+            (b['date'], b['start_min']))]
+        top = conn.execute('SELECT COALESCE(MAX(position), -1) + 1 FROM block_group_task WHERE group_id = ?',
+                           (id,)).fetchone()[0]
+        for n, item_id in enumerate(items):
+            conn.execute('INSERT OR IGNORE INTO block_group_task (group_id, item_id, position) VALUES (?, ?, ?)',
+                         (id, item_id, top + n))
+            conn.execute('DELETE FROM engage_placement WHERE date = ? AND item_id = ?', (b['date'], item_id))
+            _plan_unplaced(conn, b['date'], item_id)
+        conn.execute('UPDATE block_group SET dur_min = ?, label = ? WHERE id = ?',
+                     (b['end_min'] - b['start_min'], b['label'], id))
+        conn.execute('DELETE FROM day_block WHERE id = ?', (b['id'],))
+    conn.commit()
+    conn.close()
+    return get_group(id)
 
 
 def validate_no_overlap(day_of_week, start_time, end_time, exclude_id=None):

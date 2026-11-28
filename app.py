@@ -2051,7 +2051,12 @@ def day_block_route(id):
     if request.method == 'GET':
         return jsonify(row)
     if request.method == 'DELETE':
-        storage.delete_day_block(id)
+        # A grouping's block taken off the day goes back to the staging, its
+        # to-dos with it — never deleted out from under the grouping.
+        if row.get('group_id'):
+            storage.float_group(row['group_id'])
+        else:
+            storage.delete_day_block(id)
         return '', 204
     data = request.get_json(force=True) or {}
     weekly = [k for k in WEEKLY_ONLY if k in data]
@@ -2066,6 +2071,89 @@ def day_block_route(id):
     return jsonify(storage.update_day_block(id, body))
 
 
+# GROUPINGS (2026-11-28, Quentin's design "Calendar Staging"): blocks staged
+# beside the calendar (storage.block_group). Floating, a grouping is on no
+# day; /place puts it on the date the client sends (never defaulted) as a day
+# block, and /float takes it off whatever date its block holds.
+def _group_body(data):
+    out = {}
+    if 'label' in data:
+        label = (data.get('label') or '').strip()
+        if not label:
+            return None, 'A grouping needs a name.'
+        out['label'] = label
+    if 'dur_min' in data:
+        try:
+            dur = int(data['dur_min'])
+        except (TypeError, ValueError):
+            return None, 'dur_min must be minutes'
+        if not 15 <= dur <= 16 * 60:
+            return None, 'A grouping is 15 minutes to 16 hours.'
+        out['dur_min'] = dur
+    return out, None
+
+
+@app.route('/api/groups', methods=['GET', 'POST'])
+def groups_route():
+    if request.method == 'GET':
+        return jsonify(storage.get_groups())
+    data = request.get_json(force=True) or {}
+    body, err = _group_body(dict({'label': 'New grouping', 'dur_min': 60}, **data))
+    if err:
+        return jsonify({'error': err}), 400
+    # `id` and `tasks` are only ever sent by an undo replaying a delete.
+    return jsonify(storage.create_group(body['label'], body['dur_min'], id=data.get('id') or None,
+                                        tasks=[int(t) for t in data.get('tasks') or []])), 201
+
+
+@app.route('/api/groups/<int:id>', methods=['PATCH', 'DELETE'])
+def group_route(id):
+    g = storage.get_group(id)
+    if not g:
+        return jsonify({'error': 'no such grouping'}), 404
+    if request.method == 'DELETE':
+        if g['placed']:
+            return jsonify({'error': 'Take it off the calendar first.'}), 409
+        storage.delete_group(id)
+        return '', 204
+    body, err = _group_body(request.get_json(force=True) or {})
+    if err:
+        return jsonify({'error': err}), 400
+    return jsonify(storage.update_group(id, body))
+
+
+@app.route('/api/groups/<int:id>/tasks', methods=['POST'])
+def group_task_add(id):
+    data = request.get_json(force=True) or {}
+    if not storage.get_group(id) or not data.get('item_id'):
+        return jsonify({'error': 'a grouping and an item_id'}), 400
+    return jsonify(storage.group_add_task(id, int(data['item_id']), data.get('position')))
+
+
+@app.route('/api/groups/<int:id>/tasks/<int:item_id>', methods=['DELETE'])
+def group_task_remove(id, item_id):
+    return jsonify(storage.group_remove_task(id, item_id))
+
+
+@app.route('/api/groups/<int:id>/place', methods=['POST'])
+def group_place(id):
+    data = request.get_json(force=True) or {}
+    ymd = data.get('date') or ''
+    if not _YMD_RE.match(ymd) or not isinstance(data.get('start_min'), int):
+        return jsonify({'error': 'date (YYYY-MM-DD) and start_min are required'}), 400
+    g = storage.place_group(id, ymd, data['start_min'])
+    if not g:
+        return jsonify({'error': 'no such grouping'}), 404
+    return jsonify(g)
+
+
+@app.route('/api/groups/<int:id>/float', methods=['POST'])
+def group_float(id):
+    if not storage.get_group(id):
+        return jsonify({'error': 'no such grouping'}), 404
+    return jsonify(storage.float_group(id))
+
+
 # A DAY'S PLAN (2026-10-28): the text, by date. LOCAL like a day block — the
 # date is in the path and never defaulted. Its blocks are read back through
 # /api/calendar/days and every other day read, resolved from this text.
@@ -2076,6 +2164,12 @@ def day_plan_route(ymd):
     if request.method == 'GET':
         return jsonify(storage.get_day_plan(ymd))
     data = request.get_json(force=True) or {}
+    # `replaces` alone switches whether the plan replaces the day's blocks
+    # and events (off: it takes only the hours it names).
+    if 'body' not in data and isinstance(data.get('replaces'), bool):
+        if not storage.set_day_plan_replaces(ymd, data['replaces']):
+            return jsonify({'error': 'that day has no plan'}), 409
+        return jsonify(storage.get_day_plan(ymd))
     if not isinstance(data.get('body'), str):
         return jsonify({'error': 'send the plan as body (text; blank clears it)'}), 400
     # `base`: the text the writer's field started from, so the tasks it never

@@ -167,17 +167,21 @@ conn.execute("INSERT INTO gcal_event (uid, summary, start, end, allday, source_i
 conn.commit()
 conn.close()
 storage.set_day_plan('2031-03-04', PLAN)
+storage.set_day_plan_replaces('2031-03-04', True)
 segs = storage.block_segments_for('2031-03-04')
 check('a `!` line draws its block, nested or not',
       any(s['label'] == 'Inbox zero' and (s['start'], s['end']) == (840, 850) for s in segs)
       and any(k['label'] == 'Photo of Q1-4 written out' for s in segs for k in s.get('kids', [])),
       [s['label'] for s in segs])
-# A plan replaces the day's blocks (2026-11-20, "Calendar To-dos" 9a).
+# A plan replaces the day's blocks when switched to (2026-11-28).
 check('...and the week is not in force on its day, like any planned day',
       not any(s['label'] == 'deep work' for s in segs),
       [(s['label'], s['start'], s['end']) for s in segs])
 storage.set_day_plan('2031-03-04', '')
 storage.set_day_plan(SOON, '!1:50-2:10 Gate over the call')
+check('a plan that keeps the day leaves the event drawn',
+      storage.get_gcal_events()[0]['plan_covered'] is False, storage.get_gcal_events())
+storage.set_day_plan_replaces(SOON, True)
 check('...and hides the event it overlaps, like any plan block',
       storage.get_gcal_events()[0]['plan_covered'] is True, storage.get_gcal_events())
 storage.set_day_plan(SOON, '')
