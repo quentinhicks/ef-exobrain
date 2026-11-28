@@ -5529,8 +5529,44 @@ def group_remove_task(id, item_id):
     return get_group(id)
 
 
-# ON A DAY: an ordinary day block, its colour and area read off the name's
-# category the way a plan line's are; the to-dos go onto it as placements.
+# A GROUPING IS A PLAN BLOCK (2026-11-28, Quentin's instruction: "groupings
+# should be the same datatype as a plan block"). Put down on a day it is a
+# LINE in that day's plan, its to-dos the `*` lines under it, and the
+# grouping row goes: the text is its one editor from then on. Any plan block
+# taken off a day (plan_block_group) becomes a grouping again. These two
+# build the text and the row; app.py writes the text through the plan's one
+# door (_write_day_plan), so the lock, the to-do sync and the gates' commit
+# all apply. Returns (text, line, error).
+def group_plan_text(id, ymd, start_min):
+    g = get_group(id)
+    if not g:
+        return None, None, 'no such grouping'
+    body = get_day_plan(ymd)['body']
+    start = int(start_min)
+    text, line = day_plan.insert_block(body, start, start + g['dur_min'], g['label'],
+                                       [(t['content'], t['id']) for t in g['tasks']])
+    if text is None:
+        return None, None, 'That time cannot be written into the plan without changing its other lines.'
+    return text, line, None
+
+
+# The plan block on `line` (or at `start` with `label`, an undo's address) as
+# a grouping's fields, and the plan without it. Returns (text, fields, error).
+def plan_block_group(ymd, line=None, start=None, label=None):
+    body = get_day_plan(ymd)['body']
+    it = day_plan.find_block(body, line=line, start=start, label=label)
+    if not it:
+        return None, None, 'That block is no longer in the plan.'
+    text, err = day_plan.remove_block(body, it)
+    if err:
+        return None, None, err
+    tasks = [t['id'] for t in it['tasks'] if t['id'] and not t['struck']]
+    return text, {'label': day_plan.full_label(it), 'dur_min': max(15, it['end'] - it['start']),
+                  'tasks': tasks, 'start': it['start']}, None
+
+
+# A grouping placed before 2026-11-28 was a day_block (group_id); placing
+# one now writes a plan line instead. Kept only so such a block can float.
 def place_group(id, ymd, start_min):
     conn = get_conn()
     g = conn.execute('SELECT * FROM block_group WHERE id = ?', (id,)).fetchone()

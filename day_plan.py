@@ -159,7 +159,7 @@ def _lines(text):
     return out
 
 
-def parse(text):
+def parse(text, stretch=True):
     items, frames, skipped = [], [], []
     ref = FIRST_REF
     last = None          # the block or frame a `*` line belongs to
@@ -205,8 +205,9 @@ def parse(text):
             ref = it['start']
         stack.append((ind, it))
         last = it
-    for it in items:
-        _stretch(it)
+    if stretch:
+        for it in items:
+            _stretch(it)
     return {'items': items, 'frames': frames, 'skipped': skipped}
 
 
@@ -327,3 +328,90 @@ def locked_change(old, new, now_min):
         if key[0] <= now_min and before.get(key) != after.get(key):
             return (before.get(key) or after.get(key))['title']
     return None
+
+
+# ── A BLOCK WRITTEN IN AND TAKEN OUT (2026-11-28, Quentin's instruction:
+# "groupings should be the same datatype as a plan block") ──
+# A grouping put down on a day is a line here, its to-dos `*` lines under
+# it; taken back off, the line and its tasks leave. Times are read forward
+# from the line before, so a line goes in START order, and any line whose
+# reading would change is PINNED: its times rewritten in the form that reads
+# the same anywhere (an hour past 12 is already 24-hour). The result is
+# parsed again and refused (None) if any other block reads differently.
+
+def clock(minute):
+    h, m = divmod(minute % 1440, 60)
+    return f'{h}:{m:02d}' if m else str(h)
+
+
+def _readings(text):
+    return [(it['line'], it['start'], it['end'], it['struck'])
+            for it, _ in walk(parse(text, stretch=False)['items'])]
+
+
+def _pin(lines, idx, start, end):
+    m = LINE_RE.match(lines[idx])
+    if not m:
+        return False
+    rest = m.group(7)
+    lines[idx] = f'{m.group(1)}{m.group(2)}{clock(start)}-{clock(end)}. {rest}'.rstrip()
+    return True
+
+
+# Pin every line that reads differently from `want` ({line index: (start,
+# end)}), until the text reads as wanted or nothing more can be pinned.
+def _settle(lines, want):
+    for _ in range(len(want) + 1):
+        now = {ln - 1: (a, b) for ln, a, b, struck in _readings('\n'.join(lines)) if not struck}
+        off = [i for i, se in want.items() if now.get(i) != se]
+        if not off:
+            return lines
+        i = off[0]
+        if not _pin(lines, i, *want[i]):
+            return None
+    return None
+
+
+def insert_block(text, start, end, label, tasks):
+    lines = text.split('\n') if (text or '').strip() else []
+    old = [r for r in _readings(text or '') if not r[3]]
+    tops = parse(text or '', stretch=False)['items']
+    at = next((it['line'] - 1 for it in tops if it['start'] > start), len(lines))
+    new = [f'{clock(start)}-{clock(end)}. {label}'] + [task_line(2, c, i) for c, i in tasks]
+    lines[at:at] = new
+    shift = lambda ln: ln - 1 + (len(new) if ln - 1 >= at else 0)
+    want = {shift(ln): (a, b) for ln, a, b, _ in old}
+    want[at] = (start, end)
+    out = _settle(lines, want)
+    return ('\n'.join(out), at + 1) if out is not None else (None, None)
+
+
+# The block on `line` (1-based) — or, by `start` and `label`, the one an
+# undo names — and its own tasks. A block holding blocks, a gate and a frame
+# are not taken out: refused with the reason.
+def find_block(text, line=None, start=None, label=None):
+    for it, _ in walk(parse(text or '', stretch=False)['items']):
+        if (line and it['line'] == line) or (line is None and it['start'] == start
+                                             and full_label(it) == label):
+            return it
+    return None
+
+
+def full_label(it):
+    return f"{it['cat']}: {it['title']}".strip().rstrip(':') if it['cat'] and it['title'] else label_of(it)
+
+
+def remove_block(text, it):
+    if it['kids']:
+        return None, 'It holds blocks of its own: take those out of the plan first.'
+    if it['gate']:
+        return None, 'A photo gate stays in its plan.'
+    lines = (text or '').split('\n')
+    gone = {it['line'] - 1} | {t['line'] - 1 for t in it['tasks']}
+    old = [r for r in _readings(text) if not r[3] and r[0] - 1 not in gone]
+    keep = [l for i, l in enumerate(lines) if i not in gone]
+    shift = lambda ln: ln - 1 - sum(1 for g in gone if g < ln - 1)
+    out = _settle(keep, {shift(ln): (a, b) for ln, a, b, _ in old})
+    if out is None:
+        return None, 'Taking it out would change how the lines after it read.'
+    return '\n'.join(out), None

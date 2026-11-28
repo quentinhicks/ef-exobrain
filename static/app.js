@@ -1597,6 +1597,8 @@ document.getElementById('dp-sheet-backdrop').addEventListener('click', e => {
 // opened by the menu's `Edit plan…` (OBJECT_KINDS.plan).
 registerObjectVerbs('plan', (kind, id, el) => kind !== 'plan' ? [] : [
   ...purposeItem(el.closest('.tl-block') || el),
+  ...(el.closest('.tl-block-plan[data-plan-line]') ? [{ label: 'Move to groupings', run: () =>
+    undoablePlanFloat(id, parseInt(el.closest('.tl-block-plan').dataset.planLine)) }] : []),
   { label: 'Clear this day’s plan', danger: true, run: async () => {
     const p = await apiGet(`/api/day-plan/${id}`, null);
     if (!p) { toast('Could not read that plan'); return; }
@@ -3492,6 +3494,7 @@ function renderCalWeek() {
       repaint: () => renderCalWeek(),
     };
     initBlockBarDrag(col, d, geo);
+    wirePlanFloatDrag(col, d);
     col.querySelectorAll('.wk-gate[data-node]').forEach(btn => {
       const g = wkDayGates(d).find(x => String(x.node_id) === btn.dataset.node);
       if (g) initGateDrag(btn, g, d, geo, min => { btn.style.top = `${y(min) - 7}px`; });
@@ -4361,11 +4364,49 @@ function groupPatch(g, fields, label) {
     () => apiSend(`/api/groups/${g.id}`, 'PATCH', prev));
 }
 
+// A GROUPING PUT DOWN IS A PLAN LINE (2026-11-28, Quentin's instruction):
+// the server writes it into that day's plan, its to-dos as `*` lines, and the
+// grouping row goes. The undo takes the line back out by its start and name.
 async function undoableGroupPlace(id, date, minute) {
-  await groupWrite('placed a grouping',
+  const res = await groupWrite('placed a grouping',
     () => apiSend(`/api/groups/${id}/place`, 'POST', { date, start_min: minute }),
-    () => apiSend(`/api/groups/${id}/float`, 'POST'));
-  if (calWeek.on) await refreshCalWeek();
+    async r => {
+      const at = await r.clone().json();
+      return apiSend('/api/plan-blocks/float', 'POST', { date: at.date, start: at.start_min, label: at.label });
+    });
+  if (res) await refreshAfterPlanWrite();
+}
+
+// ANY PLAN BLOCK TAKEN OFF ITS DAY becomes a grouping (its line and its `*`
+// lines leave the plan). A block holding blocks, or a gate, is refused in
+// words. The undo puts the grouping back down where the block was.
+async function undoablePlanFloat(date, line) {
+  const res = await groupWrite('moved a plan block to groupings',
+    () => apiSend('/api/plan-blocks/float', 'POST', { date, line }),
+    async r => {
+      const g = await r.clone().json();
+      return apiSend(`/api/groups/${g.id}/place`, 'POST', { date: g.from_date, start_min: g.from_start });
+    });
+  if (res) await refreshAfterPlanWrite();
+}
+
+// A plan block dragged onto the staging goes there. It moves no time on the
+// calendar — its line is where its time is written.
+function wirePlanFloatDrag(col, d) {
+  col.querySelectorAll('.tl-block-plan[data-plan-line]').forEach(el => {
+    onPointerDrag(el, { keepClick: true, start(e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return null;
+      if (e.target.closest('.tl-block-plan[data-plan-line]') !== el) return null;
+      let moved = false;
+      return {
+        move: (y, ev) => { moved = true; el.classList.add('cg-floating'); calGroupsOver(ev); },
+        end: async (y, ev) => {
+          el.classList.remove('cg-floating');
+          if (moved && calGroupsOver(ev, true)) await undoablePlanFloat(d, parseInt(el.dataset.planLine));
+        },
+      };
+    } });
+  });
 }
 
 async function undoableGroupFloat(id) {

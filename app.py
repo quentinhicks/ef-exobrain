@@ -2141,10 +2141,36 @@ def group_place(id):
     ymd = data.get('date') or ''
     if not _YMD_RE.match(ymd) or not isinstance(data.get('start_min'), int):
         return jsonify({'error': 'date (YYYY-MM-DD) and start_min are required'}), 400
-    g = storage.place_group(id, ymd, data['start_min'])
-    if not g:
-        return jsonify({'error': 'no such grouping'}), 404
-    return jsonify(g)
+    base = storage.get_day_plan(ymd)['body']
+    text, line, err = storage.group_plan_text(id, ymd, data['start_min'])
+    if err:
+        return jsonify({'error': err}), 409
+    plan = _write_day_plan(ymd, text, base)
+    if plan.get('refused'):
+        return jsonify({'error': plan['refused']}), 409
+    g = storage.get_group(id)
+    storage.delete_group(id)
+    return jsonify({'date': ymd, 'line': line, 'start_min': data['start_min'], 'label': g['label']})
+
+
+# A PLAN BLOCK TAKEN OFF ITS DAY becomes a grouping: by `line`, or by `start`
+# and `label` (what an undo of a placing knows). The date is the block's own.
+@app.route('/api/plan-blocks/float', methods=['POST'])
+def plan_block_float():
+    data = request.get_json(force=True) or {}
+    ymd = data.get('date') or ''
+    if not _YMD_RE.match(ymd):
+        return jsonify({'error': 'date (YYYY-MM-DD) is required'}), 400
+    base = storage.get_day_plan(ymd)['body']
+    text, fields, err = storage.plan_block_group(ymd, line=data.get('line'), start=data.get('start'),
+                                                 label=data.get('label'))
+    if err:
+        return jsonify({'error': err}), 409
+    plan = _write_day_plan(ymd, text, base)
+    if plan.get('refused'):
+        return jsonify({'error': plan['refused']}), 409
+    g = storage.create_group(fields['label'], fields['dur_min'], tasks=fields['tasks'])
+    return jsonify(dict(g, from_start=fields['start'], from_date=ymd))
 
 
 @app.route('/api/groups/<int:id>/float', methods=['POST'])
@@ -2175,24 +2201,31 @@ def day_plan_route(ymd):
     # `base`: the text the writer's field started from, so the tasks it never
     # saw (written in by the server meanwhile) are not read as removed.
     base = data.get('base') if isinstance(data.get('base'), str) else None
-    # A `!` line is a PHOTO GATE: locked once its window opens, and committed
-    # by the same look that saves it (qr_judge, PHOTO GATES). The lock is
-    # asked of the text the save would store — the writer's, with what changed
-    # through the items merged in — so a task finished elsewhere under an open
-    # gate is not read as this save changing the gate.
-    plan = storage.set_day_plan(ymd, data['body'], base,
-                                guard=lambda old, new: qr_judge.plan_lock_refusal(ymd, new, old=old))
+    plan = _write_day_plan(ymd, data['body'], base)
     if plan.get('refused'):
         return jsonify({'error': plan['refused']}), 409
-    # A crossed-out task is finished through the one door; one that could
-    # not be (a sheet that refused its tick) stays, and the next save asks
-    # again.
+    return jsonify(plan)
+
+
+# THE PLAN'S ONE DOOR, for the PUT above and for a grouping written in or
+# taken out (2026-11-28). A `!` line is a PHOTO GATE: locked once its window
+# opens, and committed by the same look that saves it (qr_judge, PHOTO
+# GATES). The lock is asked of the text the save would store — the writer's,
+# with what changed through the items merged in — so a task finished
+# elsewhere under an open gate is not read as this save changing the gate.
+# A crossed-out task is finished through the one door; one that could not be
+# (a sheet that refused its tick) stays, and the next save asks again.
+def _write_day_plan(ymd, body, base):
+    plan = storage.set_day_plan(ymd, body, base,
+                                guard=lambda old, new: qr_judge.plan_lock_refusal(ymd, new, old=old))
+    if plan.get('refused'):
+        return plan
     failed = [i for i in plan.pop('complete') if _finish_item(i)]
     if failed:
         plan['unfinished'] = failed
     _touch_and_sync_inbox()
     qr_judge.plan_commit(ymd)
-    return jsonify(plan)
+    return plan
 
 
 # PHOTO GATES (2026-10-30, Quentin's instruction): a `!` line in a day's plan,
