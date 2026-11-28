@@ -1290,11 +1290,12 @@ function wkRestoreMenu(e) {
                  run: () => toggleBlockCancelOn(s.block_id, d, day.overrides || [], refreshCalWeek) }));
   openObjectMenu(e.clientX, e.clientY, 'calday', d, [
     { label: 'Plan this day…', run: () => openDayPlan(d) },
-    ...(calWeek.week || d !== calWeek.start ? [{ label: '4 days from here', run: async () => {
-      state.currentDate = new Date(d + 'T12:00:00');
-      saveCalView('four');
-      await setCalView(false);
-    } }] : []),
+    ...CAL_VIEWS.filter(v => !v.monday && (v.key !== calWeek.view || d !== calWeek.start)).map(v => ({
+      label: `${v.label} from here`, run: async () => {
+        state.currentDate = new Date(d + 'T12:00:00');
+        saveCalView(v.key);
+        await setCalView(v.key);
+      } })),
     ...(items.length ? items : [{ info: true, label: 'Nothing cancelled this day' }])]);
   return true;
 }
@@ -1953,7 +1954,7 @@ async function refreshExternal() {
 
 // One week back or forward: the Week menu's ‹ › and the arrow keys.
 function calStepWeek(dir) {
-  state.currentDate = new Date(localDatePlusDays(viewDay(), dir * (calWeek.week ? 7 : CAL_FOUR)) + 'T12:00:00');
+  state.currentDate = new Date(localDatePlusDays(viewDay(), dir * calViewOf(calWeek.view).days) + 'T12:00:00');
   return refreshCalWeek();
 }
 
@@ -2819,10 +2820,21 @@ const WK_HOUR_PX = 46;
 // WEEK OR 4 DAYS (2026-11-20, Quentin's design "Calendar To-dos" 9a,
 // replacing Day | Week): the week is Monday to Sunday, 4 days is the viewed
 // day and the three after it — today and the next three, opened on today.
-// The grid is the same code either way; `week` says which.
-const calWeek = { on: false, week: false, start: null, days: {}, pop: null, focus: null,
-                  focusDate: null, objDate: null, scrollKey: null, pref: calViewSaved() };
-const CAL_FOUR = 4;
+// The grid is the same code either way; `view` says which.
+// 7 DAYS (2026-11-28, Quentin's instruction: a week view that starts at the
+// current day): seven columns from the viewed day, opened on today. The views
+// are ONE table — how many days, and whether the first is a Monday — read by
+// the grid, the paging, the selector and the remembered pick alike.
+const CAL_VIEWS = [
+  { key: 'week', label: 'Week', unit: 'week', days: 7, monday: true },
+  { key: 'seven', label: '7 days', unit: '7 days', days: 7 },
+  { key: 'four', label: '4 days', unit: '4 days', days: 4 },
+];
+function calViewOf(key) { return CAL_VIEWS.find(v => v.key === key) || CAL_VIEWS[2]; }
+const calWeek = { on: false, view: 'four', start: null, days: {}, pop: null, focus: null,
+                  focusDate: null, objDate: null, scrollKey: null, pref: calViewSaved(),
+                  // Monday to Sunday: what the `calendar/week` address names.
+                  get week() { return this.view === 'week'; } };
 
 // THE PICK IS REMEMBERED (the same design: "the calendar remembers whichever
 // you picked last") — this device's, in localStorage, the remembered-view
@@ -2830,7 +2842,7 @@ const CAL_FOUR = 4;
 function calViewSaved() {
   try {
     const v = localStorage.getItem('calView');
-    return v === 'week' || v === 'four' ? v : null;
+    return CAL_VIEWS.some(x => x.key === v) ? v : null;
   } catch (e) { return null; }
 }
 
@@ -2839,7 +2851,7 @@ function saveCalView(v) {
   try { localStorage.setItem('calView', v); } catch (e) { /* this session still has it */ }
 }
 
-function calWantsWeek() { return calWeek.pref ? calWeek.pref === 'week' : WEEK_MQ.matches; }
+function calWantedView() { return calWeek.pref || (WEEK_MQ.matches ? 'week' : 'four'); }
 
 function weekStartOf(ymd) {
   return localDatePlusDays(ymd, -jsDateToDayOfWeek(new Date(ymd + 'T12:00:00')));
@@ -2847,15 +2859,15 @@ function weekStartOf(ymd) {
 
 // The dates the grid draws, and the first of them for a given day.
 function weekDates() {
-  return [...Array(calWeek.week ? 7 : CAL_FOUR).keys()].map(i => localDatePlusDays(calWeek.start, i));
+  return [...Array(calViewOf(calWeek.view).days).keys()].map(i => localDatePlusDays(calWeek.start, i));
 }
 
 function calGridStart(ymd) {
-  return calWeek.week ? weekStartOf(ymd) : ymd;
+  return calViewOf(calWeek.view).monday ? weekStartOf(ymd) : ymd;
 }
 
-async function setCalView(week) {
-  calWeek.week = !!week;
+async function setCalView(view) {
+  calWeek.view = calViewOf(view).key;
   calWeek.on = true;
   calWeek.pop = null;
   document.getElementById('cal-overlay').classList.add('cal-wk');
@@ -3622,8 +3634,8 @@ const calFilter = stripMenu({
     const t = calWeek.on && calWeek.tools;
     const cals = (state.calendars || []).filter(c => c.active !== 0);
     return [
-      t && { title: calWeek.week ? 'Week' : '4 days', html: `
-        ${dateNavHtml({ cls: 'cf-week', unit: calWeek.week ? 'week' : '4 days', prev: 'data-wk="prev"', next: 'data-wk="next"',
+      t && { title: calViewOf(calWeek.view).label, html: `
+        ${dateNavHtml({ cls: 'cf-week', unit: calViewOf(calWeek.view).unit, prev: 'data-wk="prev"', next: 'data-wk="next"',
           today: t.thisWeek ? null : 'data-wk="today"',
           label: `<span class="wk-title">${escHtml(t.title)}</span>` })}
         <div class="tn-menu-chips cf-tools">
@@ -3635,8 +3647,8 @@ const calFilter = stripMenu({
           <button class="chip${calGroupsOn() ? ' on' : ''}" data-wk="groups" title="Blocks staged beside the calendar">Groupings</button>
           ${t.fetchFailed ? '<span class="fetch-failed wk-fetch">Last fetch failed</span>' : ''}
         </div>` },
-      { title: 'View', chips: pickChipsHtml([{ value: 'week', label: 'Week' }, { value: 'four', label: '4 days' }],
-                                            calWeek.week ? 'week' : 'four', 'data-cal-view') },
+      { title: 'View', chips: pickChipsHtml(CAL_VIEWS.map(v => ({ value: v.key, label: v.label })),
+                                            calWeek.view, 'data-cal-view') },
       { title: 'Draw', chips: ['blocks', 'gates', 'events'].map(k =>
           toggleChipHtml(calShow[k] !== false, `data-calshow="${k}"`, k[0].toUpperCase() + k.slice(1))).join('') },
       cals.length && { title: 'Calendars', chips: cals.map(c =>
@@ -3677,10 +3689,10 @@ function initCalWeek() {
   const viewSwitch = e => {
     const v = e.target.closest('[data-cal-view]');
     if (!v) return;
-    saveCalView(v.dataset.calView === 'week' ? 'week' : 'four');
-    // 4 days opens on today when this week is the one up.
-    if (calWeek.pref === 'four' && calWeek.week && calWeek.start === calGridStart(wallDay())) state.currentDate = new Date();
-    setCalView(calWeek.pref === 'week');
+    saveCalView(calViewOf(v.dataset.calView).key);
+    // 4 days and 7 days open on today when this week is the one up.
+    if (!calViewOf(calWeek.pref).monday && calWeek.week && calWeek.start === calGridStart(wallDay())) state.currentDate = new Date();
+    setCalView(calWeek.pref);
   };
   strip.addEventListener('click', viewSwitch);
   paintCalShowClasses();
@@ -3781,7 +3793,7 @@ function initCalWeek() {
   // pick was made — that one is remembered at every width.
   WEEK_MQ.addEventListener('change', () => {
     if (calWeek.pref || overlay.classList.contains('hidden')) return;
-    setCalView(calWantsWeek());
+    setCalView(calWantedView());
   });
 }
 
@@ -8326,7 +8338,7 @@ async function goRoute(route, push) {
   // (Settings and the week read a dozen things first). The Calendar's day/week
   // is decided now by the same rule openSurface asks, so the address it gets
   // is the one it keeps.
-  const lands = route === 'calendar' && calWantsWeek() ? 'calendar/week' : route;
+  const lands = route === 'calendar' && calWantedView() === 'week' ? 'calendar/week' : route;
   if (push && location.pathname !== routePath(lands)) history.pushState(null, '', routePath(lands));
   try {
     // SETTINGS IS A COLUMN, NOT A PAGE (2026-10-05, Quentin's instruction):
@@ -8354,7 +8366,7 @@ async function openSurface(dest, sub) {
     // phone in seven columns it never chose, nor the phone's day pin the
     // laptop to it. On a phone the week is the selector's Week, pressed.
     if (sub.view === 'week' && WEEK_MQ.matches) calWeek.pref = 'week';
-    await setCalView(calWantsWeek());
+    await setCalView(calWantedView());
     renderTimeline();
   }
   else if (dest === 'lists') {
@@ -15864,7 +15876,7 @@ function renderEngage() {
     const clamped = Math.max(b.min, Math.min(b.max, dayOffset(egViewDate())));
     state.currentDate = new Date(today.getTime() + clamped * 86400000);
     openM('cal-overlay');
-    await setCalView(false);
+    await setCalView('four');
   });
   const todayBtn = header.querySelector('#eg-today');
   if (todayBtn) todayBtn.addEventListener('click', () => {
@@ -17221,7 +17233,7 @@ const CLARIFY_FLOWS = [
   { key: 'todo', name: 'To-do', k: 'T' },
   { key: 'project', name: 'Project', k: 'P', route: () => 'map', what: 'a project' },
   { key: 'calendar', name: 'Calendar', k: 'C', what: 'a block, an event or a time',
-    route: () => (calWantsWeek() ? 'calendar/week' : 'calendar') },
+    route: () => (calWantedView() === 'week' ? 'calendar/week' : 'calendar') },
   { key: 'list', name: 'List', k: 'L', route: () => 'lists', what: 'a list or document' },
 ];
 const CLARIFY_FLOW_HINT = {
