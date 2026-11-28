@@ -1723,7 +1723,7 @@ function initBlockBarDrag(layer, dateStr, geo) {
       async function onUp(clientY, ev) {
         document.body.style.cursor = '';
         // A grouping's block dropped on the staging goes back there.
-        if (groupId && moved && calGroupsOver(ev, true)) { await groupFloat(groupId); return; }
+        if (groupId && moved && calGroupsOver(ev, true)) { await undoableGroupFloat(groupId); return; }
         if (!moved || (curS === origStart && curE === origEnd)) { g.repaint(); return; }
         if (dayBlockId) {
           await undoableDayBlockMove(dayBlockId, curS, curE);
@@ -3684,6 +3684,8 @@ function initCalWeek() {
   };
   strip.addEventListener('click', viewSwitch);
   paintCalShowClasses();
+  // The groupings panel: with no pick made, it follows the window across 900px.
+  SETTINGS_WIDE.addEventListener('change', paintCalGroupsClass);
 
   // WHILE A SWAP IS PICKED the calendar's clicks are the pick's: a lit block
   // trades, the week's own paging still pages, and nothing else acts.
@@ -4254,7 +4256,7 @@ async function removeDayBlock(id) {
 registerObjectVerbs('dayblock', (kind, id) => {
   if (kind !== 'dayblock') return [];
   const gid = groupOfDayBlock(parseInt(id));
-  return gid ? [{ label: 'Back to groupings', run: () => groupFloat(gid) }] : [
+  return gid ? [{ label: 'Back to groupings', run: () => undoableGroupFloat(gid) }] : [
     { label: 'Remove from this date', danger: true, cancel: true,
       run: () => removeDayBlock(parseInt(id)) },
   ];
@@ -4343,14 +4345,14 @@ function groupPatch(g, fields, label) {
     () => apiSend(`/api/groups/${g.id}`, 'PATCH', prev));
 }
 
-async function groupPlace(id, date, minute) {
+async function undoableGroupPlace(id, date, minute) {
   await groupWrite('placed a grouping',
     () => apiSend(`/api/groups/${id}/place`, 'POST', { date, start_min: minute }),
     () => apiSend(`/api/groups/${id}/float`, 'POST'));
   if (calWeek.on) await refreshCalWeek();
 }
 
-async function groupFloat(id) {
+async function undoableGroupFloat(id) {
   const g = (state.groups || []).find(x => x.id === id);
   const at = g && g.placed;
   await groupWrite('took a grouping off the calendar',
@@ -4442,7 +4444,7 @@ function wireCalGroups(host) {
           clear();
           el.classList.remove('cg-dragging');
           calGroupsOver(ev, true);
-          if (at) await groupPlace(g.id, at.date, at.minute);
+          if (at) await undoableGroupPlace(g.id, at.date, at.minute);
         },
       };
     } });

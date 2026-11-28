@@ -104,6 +104,8 @@ STATE = ('domain', 'area', 'qr_node', 'nfc_tag', 'qr_gate_tag', 'qr_pending_chan
          'ref_list', 'recurring_block', 'recurring_task', 'routine_item',
          'location', 'bucket', 'person_bucket', 'calendar_source', 'deadline',
          'occasion',
+         # a grouping's to-dos while it floats (2026-11-28, Calendar Staging)
+         'block_group_task',
          'schedule_source', 'social_action', 'social_axis_level',
          # The metric DEFINITIONS and which step asks each one. Standing state:
          # the answers are dated, but reading a day's numbers is meaningless

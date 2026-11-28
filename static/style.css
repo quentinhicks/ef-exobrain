@@ -5295,9 +5295,11 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
 .cg-cat { font-size: 11px; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
 .cg-name { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 0;
   font: inherit; font-size: 11px; color: var(--text-primary); }
-.cg-step, .cg-x { font: 11px var(--font-mono); color: var(--text-secondary); padding: 0 3px; }
-.cg-step:hover, .cg-x:hover { color: var(--text-primary); }
-.cg-dur { font: 11px var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
+/* On the category's tint --text-secondary measured 3.31:1 (dark), so the
+   tile's small type is the primary ink throughout. */
+.cg-step, .cg-x { font: 11px var(--font-mono); color: var(--text-primary); padding: 0 3px; border-radius: 3px; }
+.cg-step:hover, .cg-x:hover { background: color-mix(in srgb, var(--text-primary) 12%, transparent); }
+.cg-dur { font: 11px var(--font-mono); color: var(--text-primary); white-space: nowrap; }
 .cg-task { display: flex; align-items: center; gap: 5px; min-height: 13px; font-size: 10.5px;
   color: var(--text-primary); }
 .cg-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--text-secondary); flex: none; }
