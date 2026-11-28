@@ -8022,6 +8022,11 @@ async function navigateTo(dest) {
     await closeBlockEditor();
     return;
   }
+  // A TAB OPENS WHERE YOU LEFT THAT PAGE (pageRoutes): a bare page name from
+  // another page goes back to its last level. The tab of the page already up
+  // still goes to its top, which is the way home from inside it.
+  if (dest && !dest.includes('/') && pageRoutes[dest]
+      && currentRoute().split('/')[0] !== dest) dest = pageRoutes[dest];
   await goRoute(dest, true);
 }
 
@@ -8154,6 +8159,18 @@ function currentRoute() {
 
 const routeView = { ready: false, saved: null, timer: null, moving: false, target: '' };
 
+// A TAB OPENS WHERE YOU LEFT THAT PAGE (2026-11-28, Quentin's instruction:
+// "when I open up lists it should open up my last open list — this should be
+// an underlying feature"). Every page's last address is kept here by
+// syncRoute — the one place an address is derived — and navigateTo asks it,
+// so a page with levels (a list, a horizon, a settings section, the coach's
+// rules) comes back where it was with no code of its own. A setting row
+// beside last_route, for the same reason (one server, every device). The
+// Calendar is left out: its week / 4 days is a per-device VIEW (saveCalView),
+// not a place, and a shared address must not put a phone in the week.
+const pageRoutes = {};
+const PAGE_ROUTES_SKIP = new Set(['calendar']);
+
 // A route is the app's own name for a page (`map`, `lists/12`); the PATH is
 // what the address bar shows (`/projects`, `/lists/12`). One page is named
 // differently out there, after its tab. Flask serves the shell at every one
@@ -8188,11 +8205,14 @@ function syncRoute() {
   const route = currentRoute();
   const want = routePath(route);
   if (location.pathname + location.hash !== want) history.replaceState(null, '', want + location.search);
+  const top = route.split('/')[0];
+  if (top && !PAGE_ROUTES_SKIP.has(top)) pageRoutes[top] = route;
   if (route === routeView.saved) return;
   clearTimeout(routeView.timer);
   routeView.timer = setTimeout(() => {
     routeView.saved = route;
-    apiSend('/api/settings', 'PATCH', { last_route: route }).catch(() => {});
+    apiSend('/api/settings', 'PATCH', { last_route: route,
+      page_routes: JSON.stringify(pageRoutes) }).catch(() => {});
   }, 1000);
 }
 
@@ -8220,6 +8240,7 @@ async function openRoute(route) {
 async function initRoutes() {
   const saved = (state.settings || {}).last_route;
   routeView.saved = saved == null ? '' : saved;
+  try { Object.assign(pageRoutes, JSON.parse((state.settings || {}).page_routes || '{}')); } catch (e) {}
   // The address wins: a path (`/projects`), or an old `#/map` link. Only a
   // bare `/` falls back to where you last were; `/now` means the day.
   routeView.fromAddress = true;
@@ -8253,6 +8274,10 @@ async function refreshRef() {
   const lists = await apiGet('/api/ref', refView.lists);
   // A read that left before a write landed would put a completed row back.
   if (refWrites) return;
+  // A remembered list that has since been deleted opens home, and says so in
+  // the address (pageRoutes would otherwise keep offering it). Only on a read
+  // that landed: a failed one hands back the copy already held.
+  if (refView.open != null && lists !== refView.lists && !lists.some(l => l.id === refView.open)) refView.open = null;
   refView.lists = lists;
   renderRef();
 }
