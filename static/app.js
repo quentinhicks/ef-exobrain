@@ -4291,7 +4291,11 @@ function calGroupsOn() {
 
 function paintCalGroupsClass() {
   const ov = document.getElementById('cal-overlay');
-  if (ov) ov.classList.toggle('cal-groups-on', calGroupsOn());
+  // A Calendar pick shows the staging too, so a grouping can be picked where
+  // the panel is otherwise put away (a phone, by default).
+  const pk = typeof pickHere === 'function' && pickHere();
+  const picking = !!pk && pk.flow === 'calendar' && (state.groups || []).some(g => !g.placed);
+  if (ov) ov.classList.toggle('cal-groups-on', calGroupsOn() || picking);
 }
 
 function groupOfDayBlock(id) {
@@ -16712,6 +16716,7 @@ function clarifyResetItem() {
   clarifyView.showDateFrom = '';
   clarifyView.calPick = '';
   clarifyView.calAnchor = null;
+  clarifyView.groupPick = null;
   clarifyView.refPick = null;
   // A project's start date is a standing property, not a fresh decision, so
   // it is prefilled from the ROW where an action's is only ever a suggestion — "Active" is then the explicit act of
@@ -17109,10 +17114,19 @@ async function fileClarify(bucket, refTarget) {
       // on the block, because only its status moved. Its placements go (the
       // plan's line with them, through the DELETE's own door), and the undo's
       // snapshot puts them back.
-      if (clarifyView.flow === 'project') {
+      if (clarifyView.flow === 'project' || clarifyView.groupPick) {
         for (const p of (snap && snap.placements) || []) {
           await apiSend(`/api/engage/placements/${item.id}?date=${p.date}`, 'DELETE');
         }
+      }
+      // INTO A GROUPING (2026-11-28): an active to-do the grouping carries;
+      // the undo takes it out again before the snapshot puts the row back.
+      if (clarifyView.flow === 'calendar' && clarifyView.groupPick) {
+        const gid = clarifyView.groupPick.id;
+        await apiSend(`/api/groups/${gid}/tasks`, 'POST', { item_id: item.id });
+        refUndo = () => apiSend(`/api/groups/${gid}/tasks/${item.id}`, 'DELETE');
+        clarifyView.groupPick = null;
+        if (calWeek.on) refreshGroups();
       }
       // The date that was actually WRITTEN teaches the next item — a value
       // left on screen and then cleared by the exit never learned anything.
@@ -17240,7 +17254,7 @@ const CLARIFY_FLOW_HINT = {
   now: 'Marks it done and moves to the next item. Nothing is filed.',
   todo: 'Goes on the to-do list, available now.',
   project: 'Click a project or an area on the Projects page to pick it, then File it. Projects works as usual otherwise. Either way it leaves the to-do list.',
-  calendar: 'Click a block or an event to add it there, or an empty time to put it at that time.',
+  calendar: 'Click a block or an event to add it there, an empty time to put it at that time, or a grouping to carry it.',
   list: 'Click a list or document on the Lists page to add it there.',
 };
 
@@ -17337,7 +17351,7 @@ async function setClarifyFlow(key) {
   const prev = clarifyView.flow;
   clarifyView.flow = key;
   if (prev !== key) {
-    if (prev === 'calendar') { clarifyView.showDate = ''; clarifyView.showTime = ''; clarifyView.calPick = ''; clarifyView.calAnchor = null; }
+    if (prev === 'calendar') { clarifyView.showDate = ''; clarifyView.showTime = ''; clarifyView.calPick = ''; clarifyView.calAnchor = null; clarifyView.groupPick = null; }
     if (prev === 'list') clarifyView.refPick = null;
   }
   clarifyCarryPick();
@@ -17388,6 +17402,7 @@ function clarifyLeavePick() {
     return null;
   }
   clarifyStripPage(false);
+  paintCalGroupsClass();
   return pk.from != null && pk.from !== currentRoute() ? goRoute(pk.from, true) : null;
 }
 
@@ -17455,7 +17470,16 @@ function clarifyApplyPick(p) {
     clarifyView.projectId = p.projectId;
     clarifyView.projectName = p.projectName || '';
   } else if (p.flow === 'project') clarifyPickLoose(p.area ? parseInt(p.area) : null);
-  else {
+  else if (p.group) {
+    // A grouping, not a time: it is on no day until the grouping is placed.
+    clarifyView.groupPick = { id: p.group, label: p.label };
+    clarifyView.showDate = '';
+    clarifyView.showTime = '';
+    clarifyView.calAnchor = null;
+    clarifyView.showDateFrom = '';
+    clarifyView.calPick = `Grouping · ${p.label}`;
+  } else {
+    clarifyView.groupPick = null;
     clarifyView.showDate = p.date;
     clarifyView.showTime = clockHHMM(p.minute);
     clarifyView.calAnchor = p.anchor || null;
@@ -17576,7 +17600,8 @@ function wkColAt(col, clientY, less) {
 // Calendar's menus, a project row's clarify, a list row's opening). Anything
 // else on the page — a directory, the week's paging — works as it always does.
 const CLARIFY_PICK_TARGETS = {
-  calendar: '#cal-overlay .tl-block, #cal-overlay .tl-gcal-event, #cal-overlay .wk-col[data-date]',
+  calendar: '#cal-overlay .tl-block, #cal-overlay .tl-gcal-event, #cal-overlay .wk-col[data-date], '
+    + '#cal-groups .cg-group[data-group]',
   project: '#map-overlay .map-row-project[data-id], #map-overlay .mp-sec[data-drop-area] > .mp-sec-title, '
     + '#map-overlay .mp-sec[data-drop-area] > .add-zone > .add-zone-fill, #map-overlay .mp-idx[data-drop-area]',
   list: '#tab-lists .ref-row[data-id]',
@@ -17607,6 +17632,16 @@ window.addEventListener('click', e => {
       : { flow: 'project', area: el.closest('[data-drop-area]').dataset.dropArea });
     return;
   }
+  // A GROUPING IN THE STAGING (2026-11-28, Quentin's instruction): the to-do
+  // goes into it, carried until the grouping is placed. Its controls (the
+  // name, − / +, the add row) keep their own clicks.
+  const grp = el.closest('#cal-groups .cg-group[data-group]');
+  if (grp) {
+    if (e.target.closest('input, button, .add-zone')) return;
+    const g = (state.groups || []).find(x => String(x.id) === grp.dataset.group);
+    if (g) clarifyTakePick({ flow: 'calendar', group: g.id, label: g.label });
+    return;
+  }
   const pick = calPickFrom(el.closest('.tl-block, .tl-gcal-event') || el, e);
   if (pick) clarifyTakePick({ flow: 'calendar', ...pick });
 }, true);
@@ -17622,8 +17657,9 @@ function fileClarifyFlow() {
       ? { id: clarifyView.projectId } : { id: null, areaId: clarifyView.areaId || null });
     return fileClarify('defer');
   }
+  if (flow === 'calendar' && clarifyView.groupPick) return fileClarify('defer');
   if (flow === 'calendar') {
-    if (!clarifyView.showDate || !clarifyView.showTime) { toast('Pick a block, an event or a time first'); return; }
+    if (!clarifyView.showDate || !clarifyView.showTime) { toast('Pick a block, an event, a time or a grouping first'); return; }
     stickyRemember('clCal', { date: clarifyView.showDate, time: clarifyView.showTime, label: clarifyView.calPick,
                               anchor: clarifyView.calAnchor || null });
     return fileClarify('defer');
