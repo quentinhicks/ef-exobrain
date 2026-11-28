@@ -733,6 +733,13 @@ def _app_pick(flow):
     _main_window.evaluate_js('stripPickStart(%s)' % json.dumps(flow))
 
 
+# What the strip's SHEET picked, shown on the main window's page (an area
+# chip, a project from the search): the pick goes both ways (stripPickShow).
+def _app_show(target):
+    if _main_window:
+        _main_window.evaluate_js('stripPickShow(%s)' % json.dumps(target))
+
+
 # The other way: what the main window's page says about the strip's pick — a
 # pick, one of clarify's keys, or that it was given up there (clarifyFromApp).
 # False when the strip has no such pick, so the main window stops making one.
@@ -999,7 +1006,10 @@ def post_area():
     type_ = data.get('type', 'standard')
     if type_ not in VALID_PROJECT_TYPES:
         return jsonify({'error': 'type must be standard, review, sleep, or routine'}), 400
-    project = storage.create_area(data['name'], type_, data.get('domain_id'))
+    refusal = storage.area_parent_error(None, data.get('parent_id'))
+    if refusal:
+        return jsonify({'error': refusal}), 400
+    project = storage.create_area(data['name'], type_, data.get('domain_id'), data.get('parent_id'))
     return jsonify(project), 201
 
 
@@ -1018,6 +1028,11 @@ def patch_area(id):
         if data['type'] not in VALID_PROJECT_TYPES:
             return jsonify({'error': 'type must be standard, review, sleep, or routine'}), 400
         project = storage.set_project_type(id, data['type'])
+    elif 'parent_id' in data:
+        refusal = storage.area_parent_error(id, data['parent_id'])
+        if refusal:
+            return jsonify({'error': refusal}), 400
+        project = storage.set_area_parent(id, data['parent_id'])
     elif 'domain_id' in data:
         # Null takes the area out of every domain; an area needs none.
         project = storage.set_area_domain(id, data['domain_id'])
@@ -4737,6 +4752,9 @@ class WindowApi:
 class ClarifyApi(WindowApi):
     def app_pick(self, flow):
         _app_pick(flow)
+
+    def app_show(self, target):
+        _app_show(target)
 
     def clarify_hide(self):
         _clarify_hide()

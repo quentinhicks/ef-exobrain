@@ -821,6 +821,14 @@ def init_db():
     except Exception:
         conn.execute('ALTER TABLE area ADD COLUMN position INTEGER')
         conn.commit()
+    # SUBAREAS (2026-11-28, Quentin's instruction): an area may sit inside
+    # another. NULL is a top-level area. Deleting one moves its subareas up a
+    # level (delete_area); a move that would make a cycle is refused.
+    try:
+        conn.execute('SELECT parent_id FROM area LIMIT 1')
+    except Exception:
+        conn.execute('ALTER TABLE area ADD COLUMN parent_id INTEGER')
+        conn.commit()
     # SENT FROM PROJECTS (2026-10-14, Quentin's instruction): 'T' or 'C' when
     # clarify, opened from Projects, sent the row to the To-do list or the
     # Calendar. Projects keeps showing it, marked, until it is completed; the
@@ -2331,15 +2339,42 @@ def set_area_order(ids):
 
 
 # No domain is picked for you: an area is assigned to one only when you say so.
-def create_area(name, type, domain_id=None):
+def create_area(name, type, domain_id=None, parent_id=None):
     conn = get_conn()
-    cur = conn.execute('INSERT INTO area (name, type, domain_id) VALUES (?, ?, ?)',
-                       (name, type, domain_id or None))
+    cur = conn.execute('INSERT INTO area (name, type, domain_id, parent_id) VALUES (?, ?, ?, ?)',
+                       (name, type, domain_id or None, parent_id or None))
     row_id = cur.lastrowid
     conn.commit()
     row = conn.execute('SELECT * FROM area WHERE id = ?', (row_id,)).fetchone()
     conn.close()
     return dict(row)
+
+
+# The refusal, or None. An area cannot sit inside itself or anything inside it.
+def area_parent_error(id, parent_id):
+    if not parent_id:
+        return None
+    conn = get_conn()
+    parents = {r['id']: r['parent_id'] for r in conn.execute('SELECT id, parent_id FROM area')}
+    conn.close()
+    if parent_id not in parents:
+        return 'That area does not exist.'
+    cur, seen = parent_id, set()
+    while cur and cur not in seen:
+        if cur == id:
+            return 'An area cannot sit inside itself or one of its subareas.'
+        seen.add(cur)
+        cur = parents.get(cur)
+    return None
+
+
+def set_area_parent(id, parent_id):
+    conn = get_conn()
+    conn.execute('UPDATE area SET parent_id = ? WHERE id = ?', (parent_id or None, id))
+    conn.commit()
+    row = conn.execute('SELECT * FROM area WHERE id = ?', (id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def set_area_domain(id, domain_id):
@@ -4767,8 +4802,10 @@ def replace_source_events(source_id, occurrences, fetched_at):
 # with it; a monthly review's status is history and is left as it was.
 def delete_area(id):
     conn = get_conn()
-    row = conn.execute('SELECT domain_id FROM area WHERE id = ?', (id,)).fetchone()
+    row = conn.execute('SELECT domain_id, parent_id FROM area WHERE id = ?', (id,)).fetchone()
     if row:
+        # Its subareas move up a level, into whatever held it.
+        conn.execute('UPDATE area SET parent_id = ? WHERE parent_id = ?', (row['parent_id'], id))
         for t in FILED_TABLES:
             conn.execute(f'UPDATE {t} SET domain_id = ?, area_id = NULL WHERE area_id = ?',
                          (row['domain_id'], id))

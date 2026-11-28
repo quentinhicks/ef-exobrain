@@ -6707,6 +6707,18 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
   color: var(--text-primary);
 }
 .mp-none { padding: 24px 0; }
+/* SUBAREAS (2026-11-28): a subarea is a section of its own, stepped in by
+   its depth and titled a size down; its index entry steps in the same way.
+   The heading is the door to the add row under it, so the row's own fill
+   (the blank strip under a list) is not drawn here. */
+.mp-sec-sub { margin-left: calc(var(--mp-depth, 1) * 18px); }
+.mp-sec-sub > .mp-sec-title { font-size: 17px; padding-top: 18px; }
+.mp-sec-title[data-obj^="area:"] { cursor: pointer; }
+.mp-subarea-zone .add-zone-fill { display: none; }
+/* What the clarify sheet just picked, lit for a moment (mapRevealPick). */
+.mp-revealed { background: var(--surface-2); border-radius: 6px; transition: background 0.6s; }
+.mp-subarea-zone .add-zone-row { padding: 4px 0 8px; }
+.mp-index .mp-idx-sub { font-size: 13px; color: var(--text-secondary); }
 .mp-add-area { color: var(--accent); font-size: 14px; padding: 6px 8px; margin: 0 -8px; border-radius: 6px; }
 .mp-add-area:hover { background: var(--surface-2); }
 .mp-add-foot { margin-top: 14px; }
