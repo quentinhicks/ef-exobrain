@@ -1401,7 +1401,8 @@ function renderDayPlanSheet(p) {
         title="On: the plan replaces the day's blocks and events. Off: it takes only the hours it names.">Replaces day</button>
       <button class="modal-close-btn" id="dp-close">✕</button>
     </div>
-    ${mdFieldHtml('dp-text', 'id="dp-text" spellcheck="false"', p.body, DP_EXAMPLE)}
+    ${dpSuggestHtml(p)}
+    ${mdFieldHtml('dp-text', 'id="dp-text" spellcheck="false"', p.body, (p.suggestion && p.suggestion.body) || DP_EXAMPLE)}
     <div class="dp-hint">One line per block: a time range, an optional category before a colon, then what.
       Indent a line to nest it. A line starting with <span class="dp-code">*</span> is a task on the block
       above it — a real to-do, given a short id in brackets as you type; wrap it in ~~ … ~~ when it is done.
@@ -1424,7 +1425,28 @@ function renderDayPlanSheet(p) {
     await setPlanReplaces(d, !dayPlanOf(d).replaces);
   });
   sheet.querySelector('#dp-clear').addEventListener('click', clearDayPlan);
+  const use = sheet.querySelector('#dp-use');
+  if (use) use.addEventListener('click', () => {
+    // Through the field, so its own undo and the autosave both see it.
+    ta.focus();
+    ta.select();
+    document.execCommand('insertText', false, p.suggestion.body);
+  });
   ta.focus();
+}
+
+// AN EMPTY DAY OFFERS ANOTHER DAY'S PLAN (2026-11-28, Quentin's instruction):
+// last week's same day, else the latest plan before it — served as
+// `suggestion` (storage.plan_suggestion), shown in the empty field, and
+// written only by "Use it".
+function dpSuggestHtml(p) {
+  const sg = p.suggestion;
+  if (!sg) return '';
+  const day = new Date(sg.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const from = sg.why === 'week' ? `Last week’s plan (${day})` : `The last plan written (${day})`;
+  return `<div class="dp-suggest${p.body.trim() ? ' hidden' : ''}" id="dp-suggest">
+    <span>${escHtml(from)}, shown below without its tasks or gates.</span>
+    <button class="dp-replaces" id="dp-use">Use it</button></div>`;
 }
 
 // What the server could not read is said, never guessed at; its frames'
@@ -1435,6 +1457,8 @@ function paintDayPlanSheet(p) {
   sk.innerHTML = (p.skipped || []).map(s =>
     `<div>skipped line ${s.n}: ${escHtml(s.text)}</div>`).join('');
   document.getElementById('dp-clear').classList.toggle('hidden', !p.body.trim());
+  const sg = document.getElementById('dp-suggest');
+  if (sg && p.body.trim()) sg.classList.add('hidden');
   dayPlanSheet.ink = dpFrameInk(p);
   const ta = document.getElementById('dp-text');
   if (ta) paintMdField(ta);
@@ -4324,19 +4348,20 @@ function renderCalGroups() {
   host.innerHTML = `<div class="cg-head"><span class="cg-title">Groupings</span>
       <button class="cg-new" data-cg="new">+ New</button></div>
     ${floating.map(g => {
-      const title = g.category ? g.label.slice(g.label.indexOf(':') + 1).trim() : g.label;
+      const title = g.title || g.category || g.label;
       return `<div class="cg-group" data-group="${g.id}"
         style="--cg-color:${g.color};min-height:${Math.max(16, Math.round(g.dur_min / 60 * WK_HOUR_PX) - 1)}px">
         <div class="cg-row">
           ${g.category ? `<span class="cg-cat">${escHtml(g.category)}</span>` : ''}
-          <input class="cg-name" value="${escHtml(title)}" aria-label="Grouping name">
+          <input class="cg-name" value="${escHtml(g.title)}" placeholder="${escHtml(title)}" aria-label="Grouping name">
+          ${g.loc ? `<span class="cg-cat">@ ${escHtml(g.loc)}</span>` : ''}
           <button class="cg-step" data-cg="less" title="15 minutes shorter">−</button>
           <span class="cg-dur">${groupMinutes(g.dur_min)}</span>
           <button class="cg-step" data-cg="more" title="15 minutes longer">+</button>
           <button class="cg-step" data-cg="delete" title="Delete this grouping">×</button>
         </div>
         ${g.tasks.map(t => `<div class="cg-task"><span class="cg-dot"></span>
-          <span class="cg-task-text">${escHtml(t.content)}</span>
+          <span class="cg-task-text">${escHtml(t.text)}</span>
           <button class="cg-x" data-cg="untask" data-item="${t.id}" title="Take it out of this grouping">×</button></div>`).join('')}
         ${addZoneHtml(`Add a to-do to ${title}`, '', 'data-cg-add="1"')}
       </div>`;
@@ -4440,8 +4465,9 @@ function wireCalGroups(host) {
     const name = el.querySelector('.cg-name');
     name.addEventListener('change', () => {
       const v = name.value.trim();
-      if (!v) { name.value = g.category ? g.label.slice(g.label.indexOf(':') + 1).trim() : g.label; return; }
-      groupPatch(g, { label: g.category ? `${g.category}: ${v}` : v }, 'renamed a grouping');
+      if (!v && !g.category) { name.value = g.title; return; }
+      // The words after its category; the server writes them into its name.
+      groupPatch(g, { title: v }, 'renamed a grouping');
     });
     name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); });
     el.querySelector('[data-cg="less"]').addEventListener('click', () => {

@@ -105,16 +105,30 @@ def _line(m, ref, n):
     span = _span(m, ref)
     if not span:
         return None
-    rest, cat, loc = m.group(7).strip(), '', ''
+    cat, title, loc = split_label(m.group(7))
+    return {'start': span[0], 'end': span[1], 'cat': cat, 'title': title, 'loc': loc,
+            'notes': [], 'tasks': [], 'kids': [], 'struck': False, 'gate': bool(m.group(2)),
+            'line': n, 'indent': len(m.group(1).replace('\t', '  '))}
+
+
+# A block's words after its time: `CATEGORY: title @ place`. THE ONE READING
+# of them — a grouping's name (storage.block_group) is read here too, so a
+# block staged beside the week has the category, title and place the same
+# line has in a plan. join_label writes them back.
+def split_label(rest):
+    rest, cat, loc = (rest or '').strip(), '', ''
     cm = CAT_RE.match(rest)
     if cm:
         cat, rest = cm.group(1).strip(), cm.group(2)
     lm = LOC_RE.search(rest)
     if lm:
         loc, rest = lm.group(1).strip(), rest[:lm.start()]
-    return {'start': span[0], 'end': span[1], 'cat': cat, 'title': rest.strip(), 'loc': loc,
-            'notes': [], 'tasks': [], 'kids': [], 'struck': False, 'gate': bool(m.group(2)),
-            'line': n, 'indent': len(m.group(1).replace('\t', '  '))}
+    return cat, rest.strip(), loc
+
+
+def join_label(cat, title, loc=''):
+    words = f'{cat}: {title}'.strip() if cat else (title or '').strip()
+    return f'{words} @ {loc}'.strip() if loc else words
 
 
 def _frame(m, n):
@@ -397,8 +411,37 @@ def find_block(text, line=None, start=None, label=None):
     return None
 
 
+# A block's words as written, place included — what a grouping keeps when
+# the block leaves its plan, and how an undo finds it again.
 def full_label(it):
-    return f"{it['cat']}: {it['title']}".strip().rstrip(':') if it['cat'] and it['title'] else label_of(it)
+    return join_label(it['cat'], it['title'], it['loc']) or label_of(it)
+
+
+# ANOTHER DAY'S PLAN AS A START (2026-11-28, Quentin's instruction): its
+# blocks and frames, and nothing that belonged to that day alone — no `*`
+# task (each is a to-do item; copied, it would mint a twin or carry last
+# week's id), nothing crossed out, and no `!` gate (a photo gate is money,
+# and needs writing on purpose). Lines left out may change how the rest
+# read forward, so any that would is pinned to the time it had.
+def template(text):
+    text = text or ''
+    reads = _readings(text)
+    want_at = {ln: (a, b) for ln, a, b, struck in reads if not struck}
+    gone = {ln for ln, _, _, struck in reads if struck}
+    keep, want = [], {}
+    for n, (clean, whole, raw) in enumerate(_lines(text), 1):
+        if whole or n in gone or TASK_RE.match(raw) or TASK_RE.match(clean):
+            continue
+        line = re.sub(r'^(\s*)!\s*', r'\1', clean.rstrip()) if LINE_RE.match(clean) else clean.rstrip()
+        if not line.strip() and (not keep or not keep[-1].strip()):
+            continue
+        if n in want_at:
+            want[len(keep)] = want_at[n]
+        keep.append(line)
+    while keep and not keep[-1].strip():
+        keep.pop()
+    out = _settle(keep, want)
+    return '\n'.join(out if out is not None else keep)
 
 
 def remove_block(text, it):

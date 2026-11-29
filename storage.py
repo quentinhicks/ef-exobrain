@@ -3582,6 +3582,26 @@ def get_day_plan(ymd):
                         'tasks': _plan_tasks(f)} for f in P['frames']]}
 
 
+# AN EMPTY DAY'S PLAN OFFERS ANOTHER AS A START (2026-11-28, Quentin's
+# instruction): the same weekday a week back, else the latest plan written
+# before this date. Only day_plan.template of it — its blocks and frames,
+# no tasks, gates or crossed-out lines. An offer, never written: nothing
+# changes until the sheet's "Use it" puts the text in the field.
+def plan_suggestion(ymd):
+    conn = get_conn()
+    week = (date_cls.fromisoformat(ymd) - timedelta(days=7)).isoformat()
+    rows = [('week', conn.execute("SELECT date, body FROM day_plan WHERE date = ? AND TRIM(body) != ''",
+                                  (week,)).fetchone()),
+            ('latest', conn.execute("SELECT date, body FROM day_plan WHERE date < ? AND TRIM(body) != '' "
+                                    'ORDER BY date DESC LIMIT 1', (ymd,)).fetchone())]
+    conn.close()
+    for why, row in rows:
+        body = row and day_plan.template(row['body'])
+        if body and body.strip():
+            return {'date': row['date'], 'body': body, 'why': why}
+    return None
+
+
 # Blank text is no plan: the row goes, and the day's blocks come back. Every
 # save keeps the plan's tasks and the to-do items agreeing (_plan_sync), so
 # what comes back may differ from what was sent — ids written in, a task done
@@ -5438,19 +5458,29 @@ def delete_day_block(id):
 
 # ── GROUPINGS (block_group; see init_db) ──────────────────────────
 
-# Its colour is the server's, read off the category the way a plan line's
-# is (_name_color) — the panel never re-derives one.
+# A GROUPING READS AS ITS PLAN LINE WOULD (2026-11-28, Quentin's
+# instruction: consistent with the plan block's data type). Its name is the
+# line's words — `CATEGORY: title @ place` — read by day_plan.split_label
+# and resolved by _plan_block, so its category, title, place, colour and
+# area are the answers that line gets on a day, and its to-dos are served in
+# a plan task's shape. Nothing here (or in the panel) re-reads a label.
+def _label_block(names, label, dur_min):
+    cat, title, loc = day_plan.split_label(label)
+    return _plan_block(names, {'start': 0, 'end': dur_min, 'cat': cat, 'title': title, 'loc': loc,
+                               'notes': [], 'tasks': [], 'kids': [], 'line': None, 'gate': False}, 0)
+
+
 def _group_row(conn, g, names=None):
-    names = names or _plan_names(conn)
-    label = g['label']
-    cat = label.split(':', 1)[0].strip() if ':' in label else ''
-    color = _name_color(names[2], cat or label)
-    tasks = [dict(r) for r in conn.execute(
+    b = _label_block(names or _plan_names(conn), g['label'], g['dur_min'])
+    tasks = [{'id': r['id'], 'text': r['content'], 'struck': False} for r in conn.execute(
         'SELECT i.id, i.content FROM block_group_task t JOIN inbox_item i ON i.id = t.item_id '
         'WHERE t.group_id = ? ORDER BY t.position, t.rowid', (g['id'],))]
     placed = conn.execute('SELECT id, date, start_min, end_min FROM day_block WHERE group_id = ?',
                           (g['id'],)).fetchone()
-    return dict(g, tasks=tasks, color=color, category=cat, placed=dict(placed) if placed else None)
+    return dict(g, tasks=tasks, color=b['color'], category=b['category'], title=b['title'],
+                loc=day_plan.split_label(g['label'])[2], area_id=b['area_id'],
+                domain_id=b['domain_id'], location_id=b['location_id'],
+                placed=dict(placed) if placed else None)
 
 
 def get_groups():
@@ -5484,8 +5514,16 @@ def create_group(label, dur_min, id=None, tasks=()):
     return get_group(gid)
 
 
+# `title` renames it inside its own grammar: the category and place stay.
 def update_group(id, fields):
     conn = get_conn()
+    fields = dict(fields)
+    if 'title' in fields:
+        g = conn.execute('SELECT label FROM block_group WHERE id = ?', (id,)).fetchone()
+        cat, _, loc = day_plan.split_label(g['label'] if g else '')
+        label = day_plan.join_label(cat, fields.pop('title'), loc)
+        if label:
+            fields['label'] = label
     for k in ('label', 'dur_min'):
         if k in fields:
             conn.execute(f'UPDATE block_group SET {k} = ? WHERE id = ?', (fields[k], id))
@@ -5574,15 +5612,12 @@ def place_group(id, ymd, start_min):
         conn.close()
         return None
     conn.execute('DELETE FROM day_block WHERE group_id = ?', (id,))
-    areas, _, groups = _plan_names(conn)
-    cat = g['label'].split(':', 1)[0].strip() if ':' in g['label'] else ''
-    area_id, domain_id = areas.get(cat.lower(), (None, None)) if cat else (None, None)
-    f = filing_updates(area_id, None if area_id else domain_id)
+    b = _label_block(_plan_names(conn), g['label'], g['dur_min'])
+    f = filing_updates(b['area_id'], None if b['area_id'] else b['domain_id'])
     start = int(start_min)
     conn.execute('INSERT INTO day_block (date, start_min, end_min, label, color, area_id, domain_id, group_id)'
                  ' VALUES (?,?,?,?,?,?,?,?)', (ymd, start, start + g['dur_min'], g['label'],
-                                               _name_color(groups, cat or g['label']),
-                                               f['area_id'], f['domain_id'], id))
+                                               b['color'], f['area_id'], f['domain_id'], id))
     for t in conn.execute('SELECT item_id FROM block_group_task WHERE group_id = ? ORDER BY position',
                           (id,)).fetchall():
         conn.execute('INSERT OR REPLACE INTO engage_placement (date, item_id, minute, anchor) '

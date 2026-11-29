@@ -372,6 +372,54 @@ check('reworded through its item, a field that never saw it is not refused: the 
 r = client.put(f'/api/day-plan/{today}', json={'body': '', 'base': body})
 check('and a base cannot talk the lock out of removing the gate', r.status_code == 409, r.get_json())
 
+# ── 9. a grouping reads as its plan line would ──
+check('a line\'s words split and join back as written',
+      day_plan.split_label('COS333: A4 @ Quad') == ('COS333', 'A4', 'Quad')
+      and day_plan.join_label('COS333', 'A4', 'Quad') == 'COS333: A4 @ Quad'
+      and day_plan.join_label('COS333', '') == 'COS333:')
+g = client.post('/api/groups', json={'label': 'COS333: A4 @ Quad', 'dur_min': 45}).get_json()
+names = storage._plan_names(storage.get_conn())
+check('a grouping is served the category, title, place and colour its plan line has',
+      (g['category'], g['title'], g['loc']) == ('COS333', 'A4', 'Quad')
+      and g['color'] == storage._name_color(names[2], 'COS333'), g)
+plain = client.post('/api/groups', json={'label': 'Read', 'dur_min': 30}).get_json()
+check('...and with no category, the plan\'s neutral grey, not a colour of its own',
+      plain['color'] == storage.PLAN_NO_CATEGORY and plain['category'] == '', plain)
+g = client.patch(f"/api/groups/{g['id']}", json={'title': 'A5'}).get_json()
+check('renaming it keeps its category and its place', g['label'] == 'COS333: A5 @ Quad', g)
+gday = '2031-03-04'
+r = client.post(f"/api/groups/{g['id']}/place", json={'date': gday, 'start_min': 600}).get_json()
+body = storage.get_day_plan(gday)['body']
+check('put down, it is the same line in the plan', body.startswith('10-10:45. COS333: A5 @ Quad'), body)
+back = client.post('/api/plan-blocks/float', json={'date': gday, 'start': 600, 'label': r['label']}).get_json()
+check('taken off again (the undo\'s address), it keeps its place',
+      back.get('label') == 'COS333: A5 @ Quad' and back.get('loc') == 'Quad'
+      and not storage.get_day_plan(gday)['body'].strip(), back)
+for x in (back, plain):
+    client.delete(f"/api/groups/{x['id']}")
+
+# ── 10. an empty day offers another day's plan ──
+check('a plan as a start keeps blocks and frames, drops tasks, crossed-out lines and gates',
+      day_plan.template('8-9. COS333: A4\n  * Finish Q3 [2b]\n~~9-10. Gone~~\n!10-10:10 Photo\n3:45-6. @ STOKES.')
+      == '8-9. COS333: A4\n10-10:10 Photo\n3:45-6. @ STOKES.')
+t = day_plan.template('~~11-12. Gone~~\n1-2. Lunch')
+check('...pinning a time that would read differently without the line before it',
+      [(i['start'], i['end']) for i in day_plan.parse(t)['items']] == [(13 * 60, 14 * 60)], t)
+storage.set_day_plan('2031-05-06', '9-10. Gym')
+storage.set_day_plan('2031-05-11', '8-9. Read\n  * a task')
+sg = client.get('/api/day-plan/2031-05-13').get_json()['suggestion']
+check('last week\'s plan first', sg and sg['date'] == '2031-05-06' and sg['why'] == 'week'
+      and sg['body'] == '9-10. Gym', sg)
+sg = client.get('/api/day-plan/2031-05-14').get_json()['suggestion']
+check('else the latest plan before the day, without its tasks',
+      sg and sg['date'] == '2031-05-11' and sg['why'] == 'latest' and sg['body'] == '8-9. Read', sg)
+check('a day with a plan, or nothing earlier, is offered nothing',
+      'suggestion' not in client.get('/api/day-plan/2031-05-06').get_json()
+      and client.get('/api/day-plan/2000-01-01').get_json()['suggestion'] is None)
+check('an offer writes nothing', not storage.get_day_plan('2031-05-13')['body'])
+storage.set_day_plan('2031-05-06', '')
+storage.set_day_plan('2031-05-11', '')
+
 print()
 print(f'{len(fails)} FAILED' if fails else 'All checks passed.')
 sys.exit(1 if fails else 0)

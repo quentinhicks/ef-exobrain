@@ -2082,6 +2082,9 @@ def _group_body(data):
         if not label:
             return None, 'A grouping needs a name.'
         out['label'] = label
+    # A rename from the panel: the words after the category, which stays.
+    if isinstance(data.get('title'), str):
+        out['title'] = data['title'].strip()
     if 'dur_min' in data:
         try:
             dur = int(data['dur_min'])
@@ -2188,7 +2191,10 @@ def day_plan_route(ymd):
     if not _YMD_RE.match(ymd):
         return jsonify({'error': 'date must be YYYY-MM-DD'}), 400
     if request.method == 'GET':
-        return jsonify(storage.get_day_plan(ymd))
+        p = storage.get_day_plan(ymd)
+        if not p['body'].strip():
+            p['suggestion'] = storage.plan_suggestion(ymd)
+        return jsonify(p)
     data = request.get_json(force=True) or {}
     # `replaces` alone switches whether the plan replaces the day's blocks
     # and events (off: it takes only the hours it names).
