@@ -2434,10 +2434,13 @@ function wkTaskPopHtml() {
   // handed its focus back once the week has been redrawn.
   const a = document.activeElement;
   t.focus = !!(a && a.matches && a.matches('.wk-task-add'));
-  const day = new Date(t.date + 'T12:00:00');
   // A plan line's open tasks, as its text has them; one still being typed
   // (no id yet) is not on the card until the plan has saved it.
-  const tasks = t.isPlan
+  const grp = t.isGroup && (state.groups || []).find(x => x.id === t.groupId && !x.placed);
+  if (t.isGroup && !grp) { calWeek.pop = null; calWeek.taskPop = null; return ''; }   // placed or deleted
+  if (grp) Object.assign(t, { name: grp.label, span: groupMinutes(grp.dur_min) });
+  const tasks = grp ? grp.tasks.map(x => ({ id: x.id, content: x.text }))
+    : t.isPlan
     ? ((wkPlanOwner(t.date, t.line) || {}).tasks || []).filter(x => !x.struck && x.id).map(x => ({ id: x.id, content: x.text }))
     : wkTasksAt(t.date, t.minute, t.evKey);
   if (!tasks.some(x => x.id === t.cursor)) t.cursor = null;   // finished or moved off
@@ -2446,7 +2449,7 @@ function wkTaskPopHtml() {
   return `<div class="wk-pop wk-task-pop" data-x="${t.x}" data-y="${t.y}" style="width:${t.w || 260}px">
     <div class="wk-pop-head"><span>${escHtml(t.name)}</span>
       <button class="wk-icon" data-task-close title="Close">${WK_SVG.close}</button></div>
-    <div class="wk-pop-note">${weekdayOf(day).name} ${day.getDate()} · ${escHtml(t.span)}</div>
+    <div class="wk-pop-note">${grp ? 'Grouping' : (d => `${weekdayOf(d).name} ${d.getDate()}`)(new Date(t.date + 'T12:00:00'))} · ${escHtml(t.span)}</div>
     <div class="ref-list">${tasks.map(x => `<div class="ref-row ref-item${x.id === t.cursor ? ' eg-row-sel' : ''}" data-id="${x.id}">
         <span class="eg-check" data-task-done="${x.id}" title="Done"></span>
         <span class="ref-text">${escHtml(x.content)}</span></div>`).join('')}
@@ -2462,7 +2465,10 @@ function wkTaskPopHtml() {
 async function wkTaskClick(e) {
   if (!calWeek.on || !e.target.closest('.wk-task-pop')) return false;
   const done = e.target.closest('[data-task-done]');
-  if (done) await (calWeek.taskPop && calWeek.taskPop.isPlan ? wkPlanTaskDone : wkTaskDone)(parseInt(done.dataset.taskDone));
+  if (done) {
+    const t = calWeek.taskPop;
+    await (t && t.isGroup ? wkGroupTaskDone : t && t.isPlan ? wkPlanTaskDone : wkTaskDone)(parseInt(done.dataset.taskDone));
+  }
   else if (e.target.closest('[data-task-close]')) { calWeek.pop = null; calWeek.taskPop = null; renderCalWeek(); }
   else if (e.target.closest('[data-task-verb]')) {
     const t = calWeek.taskPop;
@@ -2574,6 +2580,14 @@ escRung(23.5, () => {
 // here without a second list.
 function wkCardVerbs(t) {
   const host = document.getElementById('cal-week');
+  if (t.isGroup) {
+    const g = (state.groups || []).find(x => x.id === t.groupId);
+    return g ? [
+      ...(g.dur_min > 15 ? [{ label: '15 minutes shorter', run: () => undoableGroupPatch(g, { dur_min: g.dur_min - 15 }, 'shortened a grouping') }] : []),
+      ...(g.dur_min < 16 * 60 ? [{ label: '15 minutes longer', run: () => undoableGroupPatch(g, { dur_min: g.dur_min + 15 }, 'lengthened a grouping') }] : []),
+      { label: 'Delete grouping', danger: true, run: () => groupDelete(g) },
+    ] : [];
+  }
   if (t.isPlan) {
     const el = host && host.querySelector(`[data-sel="${CSS.escape(t.sel)}"]`);
     return el ? objectMenuItems('plan', verbsFor('plan', t.obj.split(':')[1], el).filter(v => !v.info)) : [];
@@ -2731,6 +2745,14 @@ async function wkTaskDone(id) {
 // A PLAN TASK FINISHED ON ITS CARD: the item's one completion (the delete,
 // with its undo), and the server crosses its line out (storage's hook) — so
 // the text says done whichever surface finished it.
+// A grouping's to-do finished on its card: the item's one completion.
+async function wkGroupTaskDone(id) {
+  const g = (state.groups || []).find(x => x.id === calWeek.taskPop.groupId);
+  const task = g && g.tasks.find(x => x.id === id);
+  if (!(await undoableDelete(id, `completed "${(task && task.text) || 'task'}"`))) return;
+  await refreshGroups();
+}
+
 async function wkPlanTaskDone(id) {
   const t = calWeek.taskPop;
   const own = t && wkPlanOwner(t.date, t.line);
@@ -2788,6 +2810,12 @@ async function wkTaskAdd(text) {
   const content = text.trim();
   if (!t || !content) return;
   if (t.isPlan) { await wkPlanTaskAdd(t, content); return; }
+  if (t.isGroup) {
+    const g = (state.groups || []).find(x => x.id === t.groupId);
+    t.draft = '';
+    if (g) await groupAddTask(g, content);
+    return;
+  }
   const created = await apiSend('/api/inbox', 'POST', { content }).then(r => r.json());
   await apiSend(`/api/inbox/${created.id}`, 'PATCH', { status: 'active', defer_until: t.date });
   await apiSend('/api/engage/placements', 'POST', { item_id: created.id, date: t.date, minute: t.minute,
@@ -3478,6 +3506,11 @@ function renderCalWeek() {
   calFilter.render();
 
   host.style.setProperty('--wk-n', dates.length);
+  // The groupings panel is one day's width (2026-11-29): the columns' fr sum,
+  // read by its CSS beside the week.
+  const ov = document.getElementById('cal-overlay');
+  if (ov) ov.style.setProperty('--wk-fr', dates.length
+    + (dayPlanSheet.open && dates.includes(dayPlanSheet.date) ? 1.4 : 0));
   // The day whose plan is open takes more of the width: it holds two lanes.
   if (dayPlanSheet.open && dates.includes(dayPlanSheet.date)) {
     host.style.setProperty('--wk-cols', dates.map(d =>
@@ -3802,9 +3835,7 @@ function initCalWeek() {
     } else if (act === 'refresh') {
       await refreshCalendar();
     } else if (act === 'groups') {
-      localStorage.setItem('calGroups', calGroupsOn() ? '0' : '1');
-      paintCalGroupsClass();
-      calFilter.render();
+      toggleCalGroups();
     } else if (act === 'event') {
       // Its read-out, at once: the task card moved to the right-click, so
       // there is no double-click left to wait out.
@@ -4316,13 +4347,26 @@ function calGroupsOn() {
   return v == null ? SETTINGS_WIDE.matches : v === '1';
 }
 
-function paintCalGroupsClass() {
+function paintCalGroupsClass(drawing) {
   const ov = document.getElementById('cal-overlay');
   // A Calendar pick shows the staging too, so a grouping can be picked where
   // the panel is otherwise put away (a phone, by default).
   const pk = typeof pickHere === 'function' && pickHere();
   const picking = !!pk && pk.flow === 'calendar' && (state.groups || []).some(g => !g.placed);
-  if (ov) ov.classList.toggle('cal-groups-on', calGroupsOn() || picking);
+  if (!ov) return;
+  const was = ov.classList.contains('cal-groups-on');
+  ov.classList.toggle('cal-groups-on', calGroupsOn() || picking);
+  // Shown or put away, the panel is redrawn: its handle and its body differ.
+  if (!drawing && was !== ov.classList.contains('cal-groups-on')) renderCalGroups();
+}
+
+// RETRACTABLE BY A BUTTON (2026-11-29, Quentin's instruction): the panel's
+// head carries one, and put away it leaves a handle at the edge that brings
+// it back — the same per-device choice the Calendar menu's Groupings writes.
+function toggleCalGroups() {
+  localStorage.setItem('calGroups', calGroupsOn() ? '0' : '1');
+  renderCalGroups();
+  calFilter.render();
 }
 
 function groupOfDayBlock(id) {
@@ -4333,6 +4377,7 @@ function groupOfDayBlock(id) {
 async function refreshGroups() {
   state.groups = await apiGet('/api/groups', state.groups || []);
   renderCalGroups();
+  if (calWeek.on && calWeek.taskPop && calWeek.taskPop.isGroup) renderCalWeek();
 }
 
 function groupMinutes(m) {
@@ -4343,10 +4388,17 @@ function groupMinutes(m) {
 function renderCalGroups() {
   const host = document.getElementById('cal-groups');
   if (!host) return;
-  paintCalGroupsClass();
+  paintCalGroupsClass(true);
   const floating = (state.groups || []).filter(g => !g.placed);
+  if (!document.getElementById('cal-overlay').classList.contains('cal-groups-on')) {
+    host.innerHTML = `<button class="cg-handle" data-cg="show" title="Show groupings">
+      <span class="cg-handle-text">Groupings${floating.length ? ` · ${floating.length}` : ''}</span></button>`;
+    host.querySelector('[data-cg="show"]').addEventListener('click', toggleCalGroups);
+    return;
+  }
   host.innerHTML = `<div class="cg-head"><span class="cg-title">Groupings</span>
-      <button class="cg-new" data-cg="new">+ New</button></div>
+      <button class="cg-new" data-cg="new">+ New</button>
+      <button class="cg-hide" data-cg="hide" title="Put the groupings away">${WK_SVG.close}</button></div>
     ${floating.map(g => {
       const title = g.title || g.category || g.label;
       return `<div class="cg-group" data-group="${g.id}"
@@ -4364,6 +4416,7 @@ function renderCalGroups() {
           <span class="cg-task-text">${escHtml(t.text)}</span>
           <button class="cg-x" data-cg="untask" data-item="${t.id}" title="Take it out of this grouping">×</button></div>`).join('')}
         ${addZoneHtml(`Add a to-do to ${title}`, '', 'data-cg-add="1"')}
+        <div class="cg-resize" title="Drag to change its length"></div>
       </div>`;
     }).join('')}
     ${floating.length ? '' : '<div class="cg-none">Every grouping is on the calendar. Drag one back here to float it.</div>'}`;
@@ -4382,7 +4435,7 @@ async function groupWrite(label, run, back) {
   return res;
 }
 
-function groupPatch(g, fields, label) {
+function undoableGroupPatch(g, fields, label) {
   const prev = {};
   Object.keys(fields).forEach(k => { prev[k] = g[k]; });
   return groupWrite(label, () => apiSend(`/api/groups/${g.id}`, 'PATCH', fields),
@@ -4454,8 +4507,48 @@ function calGroupsOver(ev, done) {
   return over;
 }
 
+// A to-do added to a grouping is an ordinary active to-do, carried by it —
+// from its own add row or from its card.
+async function groupAddTask(g, content) {
+  const res = await apiSend('/api/inbox', 'POST', { content, status: 'active' }).catch(() => null);
+  if (!res || !res.ok) { toast('Could not add that'); return null; }
+  const item = await res.json();
+  await apiSend(`/api/inbox/${item.id}`, 'PATCH', { status: 'active' });
+  return groupWrite(`added "${content}"`,
+    () => apiSend(`/api/groups/${g.id}/tasks`, 'POST', { item_id: item.id }),
+    () => apiSend(`/api/inbox/${item.id}`, 'DELETE'));
+}
+
+function groupDelete(g) {
+  return groupWrite(`deleted "${g.label}"`,
+    () => apiSend(`/api/groups/${g.id}`, 'DELETE'),
+    () => apiSend('/api/groups', 'POST', { id: g.id, label: g.label, dur_min: g.dur_min,
+                                           tasks: g.tasks.map(t => t.id) }));
+}
+
+// A GROUPING'S CARD (2026-11-29, Quentin's instruction: "right click a
+// grouping and add tasks, like regular plan blocks"): the one task card,
+// standing left of the panel; its rows are the grouping's to-dos.
+function wkOpenGroupCard(id, px, py) {
+  const g = (state.groups || []).find(x => x.id === id);
+  if (!calWeek.on || !g) return false;
+  hideBlockHover();
+  if (eventPop.key != null) closeEventPop();
+  closeObjectMenu();
+  const W = Math.min(280, window.innerWidth - 16);
+  const panel = document.getElementById('cal-groups').getBoundingClientRect();
+  const x = panel.left - W - 6 >= 8 ? panel.left - W - 6 : px;
+  calWeek.pop = 'tasks';
+  calWeek.taskPop = { key: `g:${id}`, isGroup: true, groupId: id, isBlock: false, name: g.label,
+                      span: groupMinutes(g.dur_min), x, y: Math.max(56, py - 24), w: W,
+                      draft: '', focus: false, cursor: null };
+  renderCalWeek();
+  return true;
+}
+
 function wireCalGroups(host) {
   const byId = id => (state.groups || []).find(g => g.id === id);
+  host.querySelector('[data-cg="hide"]').addEventListener('click', toggleCalGroups);
   host.querySelector('[data-cg="new"]').addEventListener('click', () => groupWrite('added a grouping',
     () => apiSend('/api/groups', 'POST', { label: 'New grouping', dur_min: 60 }),
     async res => { const made = await res.clone().json(); return apiSend(`/api/groups/${made.id}`, 'DELETE'); }));
@@ -4467,19 +4560,16 @@ function wireCalGroups(host) {
       const v = name.value.trim();
       if (!v && !g.category) { name.value = g.title; return; }
       // The words after its category; the server writes them into its name.
-      groupPatch(g, { title: v }, 'renamed a grouping');
+      undoableGroupPatch(g, { title: v }, 'renamed a grouping');
     });
     name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); });
     el.querySelector('[data-cg="less"]').addEventListener('click', () => {
-      if (g.dur_min > 15) groupPatch(g, { dur_min: g.dur_min - 15 }, 'shortened a grouping');
+      if (g.dur_min > 15) undoableGroupPatch(g, { dur_min: g.dur_min - 15 }, 'shortened a grouping');
     });
     el.querySelector('[data-cg="more"]').addEventListener('click', () => {
-      if (g.dur_min < 16 * 60) groupPatch(g, { dur_min: g.dur_min + 15 }, 'lengthened a grouping');
+      if (g.dur_min < 16 * 60) undoableGroupPatch(g, { dur_min: g.dur_min + 15 }, 'lengthened a grouping');
     });
-    el.querySelector('[data-cg="delete"]').addEventListener('click', () => groupWrite(`deleted "${g.label}"`,
-      () => apiSend(`/api/groups/${g.id}`, 'DELETE'),
-      () => apiSend('/api/groups', 'POST', { id: g.id, label: g.label, dur_min: g.dur_min,
-                                             tasks: g.tasks.map(t => t.id) })));
+    el.querySelector('[data-cg="delete"]').addEventListener('click', () => groupDelete(g));
     el.querySelectorAll('[data-cg="untask"]').forEach(b => b.addEventListener('click', () => {
       const item = parseInt(b.dataset.item);
       const pos = g.tasks.findIndex(t => t.id === item);
@@ -4487,21 +4577,39 @@ function wireCalGroups(host) {
         () => apiSend(`/api/groups/${g.id}/tasks/${item}`, 'DELETE'),
         () => apiSend(`/api/groups/${g.id}/tasks`, 'POST', { item_id: item, position: pos }));
     }));
-    // A to-do added here is an ordinary active to-do, carried by the grouping.
-    wireAddZone(el.querySelector('.add-zone'), async content => {
-      const res = await apiSend('/api/inbox', 'POST', { content, status: 'active' }).catch(() => null);
-      if (!res || !res.ok) { toast('Could not add that'); return null; }
-      const item = await res.json();
-      await apiSend(`/api/inbox/${item.id}`, 'PATCH', { status: 'active' });
-      return groupWrite(`added "${content}"`,
-        () => apiSend(`/api/groups/${g.id}/tasks`, 'POST', { item_id: item.id }),
-        () => apiSend(`/api/inbox/${item.id}`, 'DELETE'));
+    wireAddZone(el.querySelector('.add-zone'), content => groupAddTask(g, content));
+    // RIGHT-CLICK (or the hold) opens the calendar's card for it, as a plan
+    // block's does: its to-dos with a box each, the add field, its verbs.
+    el.addEventListener('contextmenu', e => {
+      if (e.target.closest('input, .add-zone')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      wkOpenGroupCard(g.id, e.clientX, e.clientY);
     });
+    // ITS BOTTOM EDGE SETS ITS LENGTH (2026-11-29, Quentin's instruction:
+    // shorten groupings), in quarter hours at the week's hour height, as a
+    // block's edge does on the calendar; one undoable PATCH on the drop.
+    onPointerDrag(el.querySelector('.cg-resize'), { start(e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return null;
+      e.stopPropagation();
+      const y0 = e.clientY, dur = el.querySelector('.cg-dur');
+      let len = g.dur_min;
+      return {
+        move: y => {
+          len = Math.max(15, Math.min(16 * 60, g.dur_min + Math.round((y - y0) / WK_HOUR_PX * 4) * 15));
+          el.style.minHeight = `${Math.max(16, Math.round(len / 60 * WK_HOUR_PX) - 1)}px`;
+          dur.textContent = groupMinutes(len);
+        },
+        end: () => {
+          if (len !== g.dur_min) undoableGroupPatch(g, { dur_min: len }, len < g.dur_min ? 'shortened a grouping' : 'lengthened a grouping');
+        },
+      };
+    } });
     // DRAGGED ONTO A DAY: a ghost in the column under the pointer, at the
     // quarter hour where the box's top would land, naming its hours.
     onPointerDrag(el, { keepClick: true, start(e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return null;
-      if (e.target.closest('input, button, .add-zone')) return null;
+      if (e.target.closest('input, button, .add-zone, .cg-resize')) return null;
       const grab = (e.clientY - el.getBoundingClientRect().top) / WK_HOUR_PX * 60;
       let at = null;
       const clear = () => document.querySelectorAll('.cg-ghost').forEach(x => x.remove());

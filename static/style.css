@@ -5253,31 +5253,49 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
    the page on a phone — only WHERE it stands differs; it is shown per
    device (calGroupsOn). A grouping is drawn at its length, at the week's
    hour height, in its category's tint. */
+/* ONE DAY'S WIDTH (2026-11-29, Quentin's instruction): the panel is one of
+   the week's columns — the width less the 52px gutter, shared by the days'
+   fr sum (--wk-fr, set by renderCalWeek) plus its own one. Put away, it is a
+   handle at the edge (.cg-handle) that brings it back. */
 #cal-groups { display: none; }
-#cal-overlay.cal-wk.cal-groups-on #cal-groups {
+#cal-overlay.cal-wk { --cg-w: calc((100% - 52px) / (var(--wk-fr, 7) + 1)); --cg-handle: 28px; }
+#cal-overlay.cal-wk #cal-groups {
   display: flex;
   flex-direction: column;
   gap: 8px;
   position: absolute;
   overflow: auto;
-  padding: 16px;
+  padding: 10px 6px;
   background: var(--surface-mid);
   border-left: 1px solid var(--border-soft);
   box-sizing: border-box;
   z-index: 2;
 }
+#cal-overlay.cal-wk:not(.cal-groups-on) #cal-groups { padding: 0; overflow: hidden; }
 #cal-groups.cg-over { background: var(--surface-2); }
 @media (min-width: 900px) {
-  #cal-overlay.cal-wk.cal-groups-on #cal-week { margin-right: 300px; }
-  #cal-overlay.cal-wk.cal-groups-on #cal-groups { top: 0; right: 0; bottom: 0; width: 300px; }
+  #cal-overlay.cal-wk #cal-week { margin-right: var(--cg-handle); }
+  #cal-overlay.cal-wk #cal-groups { top: 0; right: 0; bottom: 0; width: var(--cg-handle); }
+  #cal-overlay.cal-wk.cal-groups-on #cal-week { margin-right: var(--cg-w); }
+  #cal-overlay.cal-wk.cal-groups-on #cal-groups { width: var(--cg-w); }
+  .cg-handle-text { writing-mode: vertical-rl; }
 }
 @media (max-width: 899px) {
-  #cal-overlay.cal-wk.cal-groups-on #cal-week { margin-bottom: 40vh; }
-  #cal-overlay.cal-wk.cal-groups-on #cal-groups { left: 0; right: 0; bottom: 0; height: 40vh;
+  #cal-overlay.cal-wk #cal-week { margin-bottom: var(--cg-handle); }
+  #cal-overlay.cal-wk #cal-groups { left: 0; right: 0; bottom: 0; height: var(--cg-handle);
     border-left: none; border-top: 1px solid var(--border-soft); }
+  #cal-overlay.cal-wk.cal-groups-on #cal-week { margin-bottom: 40vh; }
+  #cal-overlay.cal-wk.cal-groups-on #cal-groups { height: 40vh; }
 }
-.cg-head { display: flex; align-items: center; gap: 8px; }
-.cg-title { flex: 1; font: 600 11.5px var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+.cg-handle { flex: 1; display: flex; align-items: center; justify-content: center; width: 100%;
+  font: 600 11px var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--text-secondary); }
+.cg-handle:hover { background: var(--surface-2); color: var(--text-primary); }
+.cg-hide { display: flex; color: var(--text-secondary); padding: 2px; border-radius: 5px; }
+.cg-hide:hover { background: var(--surface-2); color: var(--text-primary); }
+.cg-hide svg { width: 14px; height: 14px; }
+.cg-head { display: flex; align-items: center; gap: 4px; }
+.cg-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 600 11.5px var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
   color: var(--text-secondary); }
 .cg-new { color: var(--accent); font-size: 12.5px; padding: 2px 6px; border-radius: 5px; }
 .cg-new:hover { background: var(--surface-2); }
@@ -5290,8 +5308,15 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
   cursor: grab;
   touch-action: pan-y;
 }
+.cg-group { position: relative; }
+/* The length's handle: the bottom edge, overhanging it so a finger finds it. */
+.cg-resize { position: absolute; left: 0; right: 0; bottom: -4px; height: 9px; cursor: ns-resize;
+  touch-action: none; z-index: 1; }
+.cg-resize:hover { background: color-mix(in srgb, var(--cg-color) 45%, transparent); }
 .cg-group.cg-dragging, .tl-block-plan.cg-floating { opacity: .35; }
-.cg-row { display: flex; align-items: center; gap: 4px; min-height: 15px; }
+.cg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; min-height: 15px; }
+/* A column's width leaves the name a line of its own before the controls. */
+.cg-row .cg-name { flex-basis: 60px; }
 .cg-cat { font-size: 11px; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
 .cg-name { flex: 1; min-width: 0; border: none; outline: none; background: transparent; padding: 0;
   font: inherit; font-size: 11px; color: var(--text-primary); }
