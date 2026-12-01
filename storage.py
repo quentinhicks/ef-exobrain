@@ -5582,7 +5582,7 @@ def group_plan_text(id, ymd, start_min):
     body = get_day_plan(ymd)['body']
     start = int(start_min)
     text, line = day_plan.insert_block(body, start, start + g['dur_min'], g['label'],
-                                       [(t['content'], t['id']) for t in g['tasks']])
+                                       [(t['text'], t['id']) for t in g['tasks']])
     if text is None:
         return None, None, 'That time cannot be written into the plan without changing its other lines.'
     return text, line, None
