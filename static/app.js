@@ -10888,7 +10888,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // And ALL of them in one trip (batchGets): the reads both ask before their
   // first await go as a single request.
   let firstEngage, shell;
-  batchGets(() => { firstEngage = engageReads(egDateStr()); shell = loadAll(); });
+  batchGets(() => { firstEngage = engageReads(egDateStr()); shell = loadAll(); }, true);
   shell.then(() => { openEngage(firstEngage); initTimezone(); refreshSocialDot(); initRoutes(); coachLoad(); });
   setInterval(() => {
     checkDayRollover(); checkActiveBlock(); paintNowRows(); coachTick(); pgTick();
@@ -18952,19 +18952,65 @@ function initOffline() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js').catch(() => {});
   navigator.serviceWorker.addEventListener('message', e => {
-    if (e.data && e.data.type === 'pt-stale') markStale(true);
+    const msg = e.data || {};
+    if (msg.type === 'pt-stale') markStale(true);
+    if (msg.type === 'pt-live' && staleShown) cameBack();
+    // The kept app opened because the server was slow, and a newer one has
+    // landed since: take it now if nobody has touched this page, else it is
+    // what opens next. (Only just after opening — a later message is about
+    // another window.)
+    if (msg.type === 'pt-update' && msg.key === '/' && performance.now() < 40000) {
+      if (!pageTouched) location.reload();
+      else toast('A newer version is ready — it opens next time');
+    }
   });
   // A page that LOADS offline gets no 'offline' event — there was no transition
   // to fire one — and that is the common case: you open the app on the train.
   if (!navigator.onLine) markStale(true);
   window.addEventListener('offline', () => markStale(true));
-  window.addEventListener('online', async () => {
-    markStale(false);
-    toast('Back online');
-    // Engage IS the home screen (9c), so it is always the thing to re-render.
-    await loadAll();
-    await refreshEngage();
+  window.addEventListener('online', () => { toast('Back online'); cameBack(); });
+  document.addEventListener('visibilitychange', () => {
+    if (staleShown && document.visibilityState === 'visible') staleRetry();
   });
+}
+
+let pageTouched = false;
+['pointerdown', 'keydown'].forEach(t =>
+  document.addEventListener(t, () => { pageTouched = true; }, { capture: true, passive: true }));
+
+// Copies are on screen and the server is answering again: one trip for the
+// shell's reads, then everything showing.
+async function cameBack() {
+  markStale(false);
+  let shell;
+  batchGets(() => { shell = loadAll(); });
+  await shell;
+  await refreshVisible();
+}
+
+// COPIES ON SCREEN ARE NOT LEFT THERE (2026-12-01). `online` only fires when the
+// network itself comes back, and a VPN waking up or a server restarting is
+// neither — so a page that went stale that way said Offline until it was
+// reloaded. A batch is the one read the service worker never answers from a
+// copy, so it is the question "is the server there".
+const STALE_RETRY_MS = 8000;
+let staleTimer = null;
+let staleAsking = false;
+
+async function staleRetry() {
+  clearTimeout(staleTimer);
+  if (!staleShown || staleAsking || document.visibilityState === 'hidden') return;
+  staleAsking = true;
+  const ctl = new AbortController();
+  const limit = setTimeout(() => ctl.abort(), STALE_RETRY_MS);
+  // Its own signal, so a quiet question does not toast that nobody answered.
+  const there = await fetch('/api/batch?p=/api/settings', { signal: ctl.signal })
+    .then(r => r.ok, () => false);
+  clearTimeout(limit);
+  staleAsking = false;
+  if (!staleShown) return;
+  if (there) cameBack();
+  else staleTimer = setTimeout(staleRetry, STALE_RETRY_MS);
 }
 
 let staleShown = false;
@@ -18976,7 +19022,7 @@ function markStale(on) {
   if (!el) {
     el = document.createElement('div');
     el.id = 'pt-stale';
-    el.textContent = 'Offline · last synced day';
+    el.textContent = 'Not connected · last synced day';
     document.body.appendChild(el);
   }
   el.classList.toggle('stale-on', on);
@@ -18985,6 +19031,8 @@ function markStale(on) {
   // a notched iPhone in standalone the safe-area inset makes it much taller.
   document.body.classList.toggle('pt-stale', on);
   document.documentElement.style.setProperty('--stale-h', on ? el.offsetHeight + 'px' : '0px');
+  clearTimeout(staleTimer);
+  if (on) staleTimer = setTimeout(staleRetry, STALE_RETRY_MS);
 }
 
 initOffline();

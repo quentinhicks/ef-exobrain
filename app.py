@@ -1,5 +1,6 @@
 import ctypes
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -261,9 +262,37 @@ def _touch_and_sync_inbox():
     storage.touch_inbox()
 
 
+# A DOCUMENT NAMES ITS FILES BY THEIR CONTENT (2026-12-01): every /static/ link
+# in a template goes out as `?v=<hash of the file>`, so a file that changed is a
+# different address and one that did not is never asked for again — on a phone
+# that was three round trips before the first paint. sw.js keeps a document
+# and exactly the files it names.
+_STATIC_REF = re.compile(r'"/static/([\w.-]+\.(?:css|js))"')
+_static_stamps = {}
+
+
+def _static_stamp(name):
+    path = os.path.join(app.static_folder, name)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    seen = _static_stamps.get(name)
+    if not seen or seen[0] != (st.st_mtime_ns, st.st_size):
+        with open(path, 'rb') as f:
+            digest = hashlib.sha256(f.read()).hexdigest()[:12]
+        seen = _static_stamps[name] = ((st.st_mtime_ns, st.st_size), digest)
+    return seen[1]
+
+
+def _document(template):
+    return _STATIC_REF.sub(lambda m: '"/static/%s?v=%s"' % (m.group(1), _static_stamp(m.group(1))),
+                           render_template(template))
+
+
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return _document('index.html')
 
 
 # EVERY PAGE HAS A PATH (2026-10-01, Quentin's instruction): /calendar,
@@ -277,7 +306,7 @@ APP_PAGES = ('coach', 'now', 'calendar', 'horizons', 'projects', 'lists', 'track
 @app.route('/<any(%s):page>' % ', '.join(APP_PAGES))
 @app.route('/<any(%s):page>/<path:rest>' % ', '.join(APP_PAGES))
 def app_page(page, rest=None):
-    return render_template('index.html')
+    return _document('index.html')
 
 
 # THE LOG LEFT THIS APP (2026-10-06, Quentin's instruction): logs and
@@ -290,7 +319,7 @@ def old_log_page(rest=None):
 
 @app.route('/panel')
 def panel():
-    return render_template('panel.html')
+    return _document('panel.html')
 
 
 # THE GATES DASHBOARD (2026-09-29, Quentin's instruction): the one place a
@@ -303,14 +332,14 @@ def panel():
 def gates_dashboard():
     if not request.args.get('embed'):
         return redirect('/settings/qr')
-    return render_template('gates.html')
+    return _document('gates.html')
 
 
 # A BARE CAPTURE PAGE (2026-09-29, Quentin's instruction): one text field, and
 # Enter puts what is in it into the inbox — the global bar's capture, alone.
 @app.route('/inbox')
 def inbox_page():
-    return render_template('inbox.html')
+    return _document('inbox.html')
 
 
 # Both files live in static/ but are served from the ROOT, and both have to be.
@@ -336,6 +365,12 @@ def _no_stale_static(resp):
             or request.path.startswith('/static/')
             or request.path.strip('/').split('/')[0] in APP_PAGES):
         resp.headers['Cache-Control'] = 'no-cache'
+    # A stamped address never changes meaning, so it is never asked again. An
+    # OLD stamp is answered with today's file and stays no-cache: keeping it
+    # would be new code under an old document's name.
+    stamp = request.args.get('v') if request.path.startswith('/static/') else None
+    if stamp and resp.status_code in (200, 304) and stamp == _static_stamp(request.path[8:]):
+        resp.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
     return resp
 
 

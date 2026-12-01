@@ -306,7 +306,9 @@ function getText(path) {
 // answer from its copy.
 let getBatch = null;
 
-function batchGets(run) {
+// `copy` (the launch only): the last known answers will do for a first paint —
+// the service worker may stand them in for a server that is slow to answer.
+function batchGets(run, copy) {
   if (getBatch) return run();
   getBatch = [];
   try {
@@ -314,14 +316,14 @@ function batchGets(run) {
   } finally {
     const asked = getBatch;
     getBatch = null;
-    sendBatch(asked);
+    sendBatch(asked, copy);
   }
 }
 
-function sendBatch(asked) {
+function sendBatch(asked, copy) {
   if (!asked.length) return;
   if (asked.length === 1) { getText(asked[0].path).then(asked[0].resolve, asked[0].reject); return; }
-  fetch('/api/batch?' + asked.map(a => 'p=' + encodeURIComponent(a.path)).join('&'))
+  fetch('/api/batch?' + (copy ? 'copy=1&' : '') + asked.map(a => 'p=' + encodeURIComponent(a.path)).join('&'))
     .then(r => (r.ok ? r.json() : Promise.reject(r.status)))
     .then(parts => asked.forEach(a => {
       const part = parts[a.path];

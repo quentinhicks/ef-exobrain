@@ -479,6 +479,7 @@ def main():
                               'the surface\'s own day — %s() files a dated fact, so '
                               'it sends the day it is about, never the clock' % name))
 
+    fails.extend(worker_fails())
     if fails:
         fails.sort()
         print('%d use(s) of a banned pattern in static/:\n' % len(fails))
@@ -511,6 +512,28 @@ midnight, a paused row, or a config change.""")
     print('  layer bands   every popup above every sheet, strip menus at body level')
     print('  markdown      every field that takes it is the one field, as VS Code shows it')
     return 0
+
+
+# THE WORKER KNOWS THE APP'S PAGES (2026-12-01): sw.js answers every one of
+# app.py's APP_PAGES with the kept document, so a page added to one list alone
+# would open white on a slow phone. And a document's files go out stamped, which
+# only a plain "/static/…" link in a template gets.
+def worker_fails():
+    here = os.path.dirname(os.path.abspath(__file__))
+    read = lambda *p: open(os.path.join(here, *p), encoding='utf-8').read()
+    pages = lambda text, pat: set(re.findall(r"'(\w+)'", re.search(pat, text, re.S).group(1)))
+    out = []
+    if pages(read('static', 'sw.js'), r'const APP_PAGES = \[(.*?)\]') \
+            != pages(read('app.py'), r'\nAPP_PAGES = \((.*?)\)'):
+        out.append(('sw.js', 1, 'APP_PAGES', 'the same pages app.py serves'))
+    for name in sorted(os.listdir(os.path.join(here, 'templates'))):
+        if not name.endswith('.html') or ' (' in name:
+            continue
+        for n, line in enumerate(read('templates', name).splitlines()):
+            if re.search(r'(href|src)=.?/static/[\w.-]+\.(css|js)', line) \
+                    and not re.search(r'"/static/[\w.-]+\.(css|js)"', line):
+                out.append((name, n + 1, line.strip()[:88], 'a plain "/static/file" link, so it is stamped'))
+    return out
 
 
 if __name__ == '__main__':
