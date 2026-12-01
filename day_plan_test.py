@@ -420,6 +420,50 @@ check('an offer writes nothing', not storage.get_day_plan('2031-05-13')['body'])
 storage.set_day_plan('2031-05-06', '')
 storage.set_day_plan('2031-05-11', '')
 
+# ── 11. a block put down beside one of its category nests under it ──
+def put_and_take(text, s, e, label, tasks=()):
+    out, _ = day_plan.insert_block(text, s, e, label, list(tasks))
+    back = out and day_plan.remove_block(out, day_plan.find_block(out, start=s, label=label))[0]
+    return out, back
+
+base = '9-11. COS333: A4\n  * Finish Q3 [2b1]\n12-1. Lunch'
+out, back = put_and_take(base, 660, 720, 'COS333: A5', [('Read spec', 0x2c)])
+check('a lone block of the same category becomes a header over both, tasks going with it',
+      out == '9-12. COS333:\n  9-11. A4\n    * Finish Q3 [2b1]\n  11-12. A5\n    * Read spec [2c]\n12-1. Lunch', out)
+check('...and taking the new one up folds the header back, exactly', back == base, back)
+out, back = put_and_take(base, 480, 540, 'COS333: A3')
+check('a block just before it nests first, the header starting with it',
+      out == '8-11. COS333:\n  8-9. A3\n  9-11. A4\n    * Finish Q3 [2b1]\n12-1. Lunch' and back == base, out)
+hd = '9-11. COS333:\n  9-10. A4\n  10:30-11. A5'
+out, back = put_and_take(hd, 600, 630, 'COS333: Ax')
+check('a header takes it among its blocks in start order',
+      out == '9-11. COS333:\n  9-10. A4\n  10-10:30. Ax\n  10:30-11. A5' and back == hd, out)
+lib = '7:30-9. CWR201: Library\n  7:30-7:40. Walk\n  7:40-9. Read'
+out, back = put_and_take(lib, 540, 600, 'CWR201: Write')
+check('a titled header holding blocks takes it too, and draws back when it leaves',
+      out == '7:30-10. CWR201: Library\n  7:30-7:40. Walk\n  7:40-9. Read\n  9-10. Write' and back == lib, out)
+low = '1-2. cos333: A4 @ Friend'
+out, back = put_and_take(low, 840, 900, 'COS333: A5 @ Lewis')
+check('the category matches in any case, and a moved line keeps its times as written',
+      '  1-2. A4 @ Friend' in out and back == low, out)
+for name, text, s, label in [('another category', '9-11. COS333: A4', 660, 'CWR201: Library'),
+                             ('hours apart', '9-11. COS333: A4', 720, 'COS333: A5'),
+                             ('a gate', '!9-11. COS333: A4', 660, 'COS333: A5')]:
+    out, back = put_and_take(text, s, s + 60, label)
+    check(f'beside {name} it stands at the top level',
+          all(not i['kids'] for i in day_plan.parse(out)['items']) and back == text, out)
+
+d = '2031-06-03'
+storage.set_day_plan(d, '9-11. COS333: A4\n12-1. Lunch')
+item = client.post('/api/inbox', json={'content': 'Read spec', 'status': 'active'}).get_json()
+grp = client.post('/api/groups', json={'label': 'COS333: A5', 'dur_min': 60}).get_json()
+client.post(f"/api/groups/{grp['id']}/tasks", json={'item_id': item['id']})
+r = client.post(f"/api/groups/{grp['id']}/place", json={'date': d, 'start_min': 660})
+body = storage.get_day_plan(d)['body']
+check('a grouping carrying a to-do is put down under its category, the to-do with it',
+      r.status_code == 200 and body.startswith('9-12. COS333:\n  9-11. A4\n  11-12. A5\n    * Read spec ['), (r.status_code, body))
+storage.set_day_plan(d, '')
+
 print()
 print(f'{len(fails)} FAILED' if fails else 'All checks passed.')
 sys.exit(1 if fails else 0)

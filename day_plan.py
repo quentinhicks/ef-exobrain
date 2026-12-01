@@ -377,7 +377,8 @@ def _pin(lines, idx, start, end):
 def _settle(lines, want):
     for _ in range(len(want) + 1):
         now = {ln - 1: (a, b) for ln, a, b, struck in _readings('\n'.join(lines)) if not struck}
-        off = [i for i, se in want.items() if now.get(i) != se]
+        # Top down: a line is read forward from the ones above it.
+        off = sorted(i for i, se in want.items() if now.get(i) != se)
         if not off:
             return lines
         i = off[0]
@@ -389,15 +390,89 @@ def _settle(lines, want):
 def insert_block(text, start, end, label, tasks):
     lines = text.split('\n') if (text or '').strip() else []
     old = [r for r in _readings(text or '') if not r[3]]
-    tops = parse(text or '', stretch=False)['items']
-    at = next((it['line'] - 1 for it in tops if it['start'] > start), len(lines))
-    new = [f'{clock(start)}-{clock(end)}. {label}'] + [task_line(2, c, i) for c, i in tasks]
-    lines[at:at] = new
-    shift = lambda ln: ln - 1 + (len(new) if ln - 1 >= at else 0)
-    want = {shift(ln): (a, b) for ln, a, b, _ in old}
-    want[at] = (start, end)
+    nest = _nest_under(text or '', start, end, label, tasks)
+    if nest:
+        lines, origin, want, at = nest
+    else:
+        tops = parse(text or '', stretch=False)['items']
+        at = next((it['line'] - 1 for it in tops if it['start'] > start), len(lines))
+        new = [f'{clock(start)}-{clock(end)}. {label}'] + [task_line(2, c, i) for c, i in tasks]
+        origin = list(range(len(lines)))
+        lines[at:at] = new
+        origin[at:at] = [None] * len(new)
+        want = {at: (start, end)}
+    back = {o: i for i, o in enumerate(origin) if o is not None}
+    for ln, a, b, _ in old:
+        if ln - 1 in back:
+            want.setdefault(back[ln - 1], (a, b))
     out = _settle(lines, want)
     return ('\n'.join(out), at + 1) if out is not None else (None, None)
+
+
+# A line's times as written (`1-2.`), so a line that moves keeps its words.
+def _times(m):
+    return m.string[m.end(2):m.start(7)].strip()
+
+
+# A BLOCK BESIDE ONE OF ITS OWN CATEGORY NESTS UNDER IT (2026-12-01,
+# Quentin's instruction: "when I add a plan block contiguous with a plan
+# block with the same header it subindents under that header"). The header
+# is a top-level block of the same category whose hours touch or overlap
+# the new one's, not a gate and not crossed out. One holding blocks (or
+# with no title of its own) takes the new block among them in start order;
+# a lone block becomes `CATEGORY:` over both, its tasks going with it. The
+# header's range is written as the union, since a line nested in it is read
+# forward from its start. Returns (lines, origin, want, the new line's
+# index) or None: origin[i] is the old index line i came from (None for a
+# line written here), want the readings this rewrite decides.
+def _nest_under(text, start, end, label, tasks):
+    cat, title, loc = split_label(label)
+    if not cat or not title:
+        return None
+    tops = parse(text, stretch=True)['items']
+    raw = parse(text, stretch=False)['items']
+    for k, (nb, nb0) in enumerate(zip(tops, raw)):
+        if nb['struck'] or nb['gate'] or nb['cat'].lower() != cat.lower():
+            continue
+        if nb['start'] > end or nb['end'] < start:
+            continue
+        lines = text.split('\n')
+        origin = list(range(len(lines)))
+        head = nb['line'] - 1
+        stop = tops[k + 1]['line'] - 1 if k + 1 < len(tops) else len(lines)
+        while stop > head + 1 and not lines[stop - 1].strip():
+            stop -= 1
+        pad = ' ' * (nb['kids'][0]['indent'] if nb['kids'] else nb['indent'] + 2)
+        want = {}
+        if nb['kids'] or not nb['title']:
+            at = next((kd['line'] - 1 for kd in nb['kids'] if kd['start'] > start), stop)
+        else:
+            # The lone block steps in, under a header written in its place.
+            m = LINE_RE.match(lines[head])
+            tl = [t['line'] - 1 for t in nb['tasks']]
+            kid = [f"{pad}{_times(m)} {join_label('', nb['title'], nb['loc'])}"] + ['  ' + lines[i] for i in tl]
+            lines[head] = f"{m.group(1)}{clock(nb0['start'])}-{clock(nb0['end'])}. {nb['cat']}:"
+            origin[head] = None
+            for i in sorted(tl, reverse=True):
+                del lines[i]
+                del origin[i]
+            first = start < nb0['start']
+            lines[head + 1:head + 1] = kid
+            origin[head + 1:head + 1] = [None] * len(kid)
+            want[head + 1] = (nb0['start'], nb0['end'])
+            at = head + 1 if first else head + 1 + len(kid)
+        new = [f'{pad}{clock(start)}-{clock(end)}. {join_label("", title, loc)}'] + \
+              [task_line(len(pad) + 2, c, i) for c, i in tasks]
+        lines[at:at] = new
+        origin[at:at] = [None] * len(new)
+        want = {(i + len(new) if i >= at else i): se for i, se in want.items()}
+        want[at] = (start, end)
+        span = (min(start, nb0['start']), max(end, nb0['end']))
+        if span != (nb0['start'], nb0['end']) or origin[head] is None:
+            want[head] = span
+            origin[head] = None
+        return lines, origin, want, at
+    return None
 
 
 # The block on `line` (1-based) — or, by `start` and `label`, the one an
@@ -406,7 +481,7 @@ def insert_block(text, start, end, label, tasks):
 def find_block(text, line=None, start=None, label=None):
     for it, _ in walk(parse(text or '', stretch=False)['items']):
         if (line and it['line'] == line) or (line is None and it['start'] == start
-                                             and full_label(it) == label):
+                                             and full_label(it).lower() == (label or '').lower()):
             return it
     return None
 
@@ -454,7 +529,44 @@ def remove_block(text, it):
     old = [r for r in _readings(text) if not r[3] and r[0] - 1 not in gone]
     keep = [l for i, l in enumerate(lines) if i not in gone]
     shift = lambda ln: ln - 1 - sum(1 for g in gone if g < ln - 1)
-    out = _settle(keep, {shift(ln): (a, b) for ln, a, b, _ in old})
+    want = {shift(ln): (a, b) for ln, a, b, _ in old}
+    parent = next((p for k, p in walk(parse(text or '', stretch=False)['items']) if k['line'] == it['line']), None)
+    if parent:
+        keep, want = _fold(keep, want, parent, shift, it)
+    out = _settle(keep, want)
     if out is None:
         return None, 'Taking it out would change how the lines after it read.'
     return '\n'.join(out), None
+
+
+# THE REVERSE OF _nest_under (2026-12-01), so putting a block down and
+# taking it up again leaves the plan as it was: a header whose range was
+# written out to reach the block draws back to the blocks it still holds,
+# and a bare header left holding one block folds back into it.
+def _fold(keep, want, parent, shift, gone):
+    kids = [k for k in parent['kids'] if k['line'] != gone['line'] and not k['struck']]
+    if not kids:
+        return keep, want
+    head = shift(parent['line'])
+    a, b = parent['start'], parent['end']
+    if a == gone['start']:
+        a = max(a, min(k['start'] for k in kids))
+    if b == gone['end']:
+        b = min(b, max(k['end'] for k in kids))
+    want[head] = (a, b)
+    bare = not (parent['title'] or parent['loc'] or parent['tasks'] or parent['gate'])
+    if not bare or len(kids) > 1 or kids[0]['kids'] or len(parent['kids']) != 2:
+        return keep, want
+    kid = kids[0]
+    at = shift(kid['line'])
+    m = LINE_RE.match(keep[head])
+    keep[head] = f"{m.group(1)}{_times(LINE_RE.match(keep[at]))} {join_label(parent['cat'], kid['title'], kid['loc'])}"
+    cut = kid['indent'] - parent['indent']
+    for t in kid['tasks']:
+        i = shift(t['line'])
+        if not keep[i][:cut].strip():
+            keep[i] = keep[i][cut:]
+    del keep[at]
+    want = {(i - 1 if i > at else i): se for i, se in want.items() if i != at}
+    want[head] = (kid['start'], kid['end'])
+    return keep, want
