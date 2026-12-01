@@ -4809,7 +4809,12 @@ def delete_accountability_override(id, date):
 # Client mode (PT_SERVER): the backend lives on a remote host; this process
 # owns only the windows and a localhost bridge for the global hotkeys.
 _CLIENT_SERVER = os.environ.get('PT_SERVER', '').rstrip('/')
-_client_panel_hidden = False
+# OFF UNTIL THE SERVER SAYS OTHERWISE (2026-12-01, Quentin's report: the panel
+# came up at some launches with its switch off). The setting is read over the
+# tailnet at launch, and a read that failed — a laptop just woken — came back
+# as an empty dict, which read as "not hidden". A panel that is off and appears
+# is the bug; one that is on and arrives a few seconds late is not.
+_client_panel_hidden = True
 # THE COACH (coach.py): its Claude Code session lives in THIS process, beside
 # the windows, because the laptop is where Claude Code is signed in. Made in
 # __main__ once the server's address is known.
@@ -4937,6 +4942,30 @@ def _remote_settings(server):
             return json.loads(r.read().decode())
     except Exception:
         return {}
+
+
+# At launch, from what the server answered ({} = it did not): what the panel's
+# switch is, and, unanswered, keep asking — the panel stays away until then.
+def _client_panel_read(server, settings):
+    global _client_panel_hidden
+    _client_panel_hidden = not settings or settings.get('panel_hidden') == '1'
+    if not settings:
+        threading.Thread(target=_client_panel_settle, args=(server,), daemon=True).start()
+
+
+def _client_panel_settle(server, wait=5):
+    global _client_panel_hidden
+    while not _quitting:
+        time.sleep(wait)
+        if not _client_panel_hidden:     # switched on meanwhile
+            return
+        settings = _remote_settings(server)
+        if settings:
+            if settings.get('panel_hidden') != '1':
+                _client_panel_hidden = False
+                if _panel_window:
+                    _panel_show()
+            return
 
 
 # The hotkeys post to 127.0.0.1:5000 by design (loopback dodges Plucky). In
@@ -5245,7 +5274,7 @@ if __name__ == '__main__':
     if _CLIENT_SERVER:
         base = _CLIENT_SERVER
         launch_settings = _remote_settings(base)
-        _client_panel_hidden = launch_settings.get('panel_hidden') == '1'
+        _client_panel_read(base, launch_settings)
         panel_hidden = _client_panel_hidden
         _start_inbox_hotkeys()
         threading.Thread(target=_client_bridge, daemon=True).start()

@@ -23,6 +23,7 @@ import app as A         # noqa: E402
 # what matters is exactly which calls reach it. `resize` sets visible on purpose
 # — that IS the platform behaviour being guarded against.
 
+A_start_hidden = A._client_panel_hidden
 ok, bad = [], []
 
 
@@ -105,6 +106,29 @@ A._client_panel_hidden = False
 win.log.clear()
 api.set_height(140)
 check('client ON: resizes', win.log == ['resize(140)'], win.log)
+
+# A LAUNCH THAT COULD NOT READ THE SWITCH (2026-12-01): an unanswered settings
+# read used to mean "shown", so an off panel came up whenever the tailnet was
+# slow. Unanswered is off; the answer, when it comes, decides.
+check('client: off before anything is read', A_start_hidden is True)
+answers = []
+A._remote_settings = lambda server: answers.pop(0) if answers else {}
+real_thread, A.threading.Thread = A.threading.Thread, lambda **k: type('T', (), {'start': lambda s: None})()
+A._client_panel_read('x', {'panel_hidden': '1'})
+check('client launch: switch off reads off', A._client_panel_hidden is True)
+A._client_panel_read('x', {'panel_hidden': '0'})
+check('client launch: switch on reads on', A._client_panel_hidden is False)
+A._client_panel_read('x', {})
+check('client launch: no answer is OFF', A._client_panel_hidden is True)
+A.threading.Thread = real_thread
+win.log.clear()
+win.visible = False
+answers = [{}, {'panel_hidden': '1'}]
+A._client_panel_settle('x', wait=0)
+check('...and stays off when the answer says off', not win.visible and A._client_panel_hidden, win.log)
+answers = [{}, {'panel_hidden': '0'}]
+A._client_panel_settle('x', wait=0)
+check('...and comes up when the answer says on', win.visible and not A._client_panel_hidden, win.log)
 
 # The clarify window: Ctrl+Alt+O shows a strip and puts it away again. Placing
 # is stubbed (it moves a real window by title); what matters is the order — it
