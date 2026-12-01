@@ -1557,6 +1557,10 @@ def init_db():
             created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime')),
             UNIQUE(date, start_min, end_min)
         )''')
+    # Which notices of an open window have gone out, as 'channel:kind' tokens
+    # (qr_judge.plan_gate_notices). Beside `notified`, which is the failure's.
+    if 'noticed' not in {r[1] for r in conn.execute('PRAGMA table_info(plan_gate)')}:
+        conn.execute("ALTER TABLE plan_gate ADD COLUMN noticed TEXT NOT NULL DEFAULT ''")
     # What was sent to clear one, and what Claude said: 'proof' inside the
     # window, 'appeal' in the hour after a failure. verdict NULL is waiting
     # for the judge on the desktop; it is written once (plan_gate_verdict).
@@ -3964,6 +3968,14 @@ def plan_gate_settle_charge(id, charge_status, charge_id, amount_cents):
 def plan_gate_notified(id, key):
     conn = get_conn()
     conn.execute('UPDATE plan_gate SET notified = ? WHERE id = ?', (key, id))
+    conn.commit()
+    conn.close()
+
+
+def plan_gate_noticed(id, token):
+    conn = get_conn()
+    conn.execute("UPDATE plan_gate SET noticed = noticed || ? || ' ' "
+                 "WHERE id = ? AND instr(' ' || noticed, ' ' || ? || ' ') = 0", (token, id, token))
     conn.commit()
     conn.close()
 

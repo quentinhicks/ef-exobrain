@@ -18,7 +18,8 @@
 # A FAILURE IS ANNOUNCED here — a toast and a sound — because this is the
 # only process with a desktop: Claude's own fails, an empty window and a
 # proof nobody judged alike, once each (the server's fail_key). A pass says
-# nothing; the gate turns green.
+# nothing; the gate turns green. A window OPENING, and closing with nothing
+# passed, is said here too (qr_judge.plan_gate_notices), with a gentler sound.
 import base64
 import json
 import os
@@ -79,11 +80,11 @@ def _hhmm(minute):
 # A failure, said out loud: a desktop notification and a sound. No new
 # dependency on either platform — PowerShell's WinRT toast on Windows,
 # osascript on macOS. The words travel in the environment, never the script.
-def notify(title, body):
+def notify(title, body, failure=True):
     env = dict(os.environ, QPA_TITLE=title, QPA_BODY=body)
     if sys.platform == 'win32':
         import winsound
-        winsound.MessageBeep(winsound.MB_ICONHAND)
+        winsound.MessageBeep(winsound.MB_ICONHAND if failure else winsound.MB_ICONASTERISK)
         script = (
             "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
             "ContentType = WindowsRuntime] > $null;"
@@ -99,7 +100,8 @@ def notify(title, body):
                          env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     elif sys.platform == 'darwin':
         subprocess.Popen(['osascript', '-e', 'display notification (system attribute "QPA_BODY") '
-                          'with title (system attribute "QPA_TITLE") sound name "Basso"'], env=env)
+                          'with title (system attribute "QPA_TITLE") sound name "%s"'
+                          % ('Basso' if failure else 'Glass')], env=env)
 
 
 # AN IPHONE'S HEIC, made readable (2026-10-30, Quentin's instruction: take HEIC
@@ -191,6 +193,9 @@ class PhotoJudge:
             notify(*failure_words(g))
             self._post('/api/plan-gates/%d/notified' % g['id'], {'key': g['fail_key']})
             changed = True
+        for n in work.get('notices') or []:
+            notify(n['title'], n['body'], failure=False)
+            self._post('/api/plan-gates/%d/notified' % n['id'], {'notice': n['token']})
         if changed:
             self.emit()
 

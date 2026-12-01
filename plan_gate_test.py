@@ -408,6 +408,53 @@ check('...and unreachable once unheard for two minutes',
 client.post('/api/plan-gates/judge', json={'claude': False})
 check('...or heard without Claude Code', client.get(f'/api/plan-gates?date={D4}').get_json()['judge']['online']
       is False)
+
+# ── 8. told while inside a window (2026-12-01) ──
+D8 = '2031-04-02'
+
+
+def owed(channel='phone'):
+    return [(n['kind'], n['title']) for n in qr_judge.plan_gate_notices(channel)]
+
+
+at('08:55', D8)
+put('!9-10 Essay\n!11-11:10 Dishes\n!14-15 Late', D8)
+check('nothing is said before a window opens', owed() == [], owed())
+walk('09:01', D8)
+check('it opens: told once', owed() == [('open', 'Gate open: Essay')], owed())
+sent = []
+app_mod.config.update(notify_live='', notify_url='https://example.invalid')
+app_mod.aggregator.notify = lambda *a, **k: sent.append(k['title'])
+app_mod._send_plan_notices()
+check('not live: nothing sent, still owed', sent == [] and len(owed()) == 1, sent)
+app_mod.config['notify_live'] = '1'
+app_mod._send_plan_notices()
+app_mod._send_plan_notices()
+check('live: sent once', sent == ['Gate open: Essay'], sent)
+check('...and the desktop is still owed its own', len(owed('desktop')) == 1, owed('desktop'))
+work = client.post('/api/plan-gates/judge', json={'claude': True}).get_json()
+n = work['notices'][0]
+client.post(f'/api/plan-gates/{n["id"]}/notified', json={'notice': n['token']})
+check('...and once told, owes nothing, with the failure mark untouched',
+      owed('desktop') == [] and gate(540, D8)['notified'] is None, gate(540, D8))
+at('09:49', D8)
+check('quiet in between', owed() == [], owed())
+at('09:50', D8)
+check('ten minutes before it closes', owed() == [('closing', '10 min left: Essay')], owed())
+at('10:00', D8)
+check('closed: no more notices', owed() == [], owed())
+walk('11:04', D8)
+check('a ten-minute gate opens...', owed() == [('open', 'Gate open: Dishes')], owed())
+at('11:05', D8)
+check('...and its last half is the warning', owed() == [('closing', '5 min left: Dishes')], owed())
+gid = gate(660, D8)['id']
+storage.plan_gate_verdict(storage.plan_gate_add_proof(gid, 'proof', ['a.png'], ''), 'pass', 'done')
+check('met: nothing more to say', owed() == [], owed())
+storage.set_day_plan(D8, storage.get_day_plan(D8)['body'])
+at('14:10', D8)
+check('a line nobody saw coming asks nothing', gate(840, D8)['sealed_at'] is None and owed() == [],
+      (gate(840, D8)['sealed_at'], owed()))
+
 check('the assistant is not the judge',
       client.post('/api/plan-gates/judge', json={'claude': True},
                   headers={'X-QPA-Actor': 'assistant'}).status_code == 403)

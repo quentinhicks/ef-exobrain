@@ -1466,6 +1466,44 @@ def plan_gates_view(ymd, now=None):
     return {'gates': plan_gates_read(ymd, now), 'judge': photo_judge_status(now)}
 
 
+# INSIDE A GATE'S WINDOW HE IS TOLD (2026-12-01, Quentin's instruction): when it
+# opens, and once more near its close if no photo has passed. Two channels,
+# each told once: the phone (Pushover, app.py's loop on the server) and the
+# desktop (photo_judge.py's poll). Nothing while a proof is being judged, once
+# it is met, or for a line that was never committed — that one asks nothing.
+PLAN_CLOSING_MIN = 10
+
+
+def plan_gate_notice(v, now):
+    """What to say about this gate right now, or None. `v` is its _plan_view."""
+    if not v['committed'] or not v['can_prove'] or v['state'] not in ('open', 'failed'):
+        return None
+    closes = datetime.fromisoformat(v['closes'])
+    lead = min(PLAN_CLOSING_MIN, (v['end_min'] - v['start_min']) / 2)
+    stake = ' $%.2f at stake.' % (v['staked_cents'] / 100) if v['staked_cents'] else ''
+    if closes - now <= timedelta(minutes=lead):
+        left = max(1, round((closes - now).total_seconds() / 60))
+        return {'kind': 'closing', 'title': '%d min left: %s' % (left, v['title']),
+                'body': 'Closes at %s and no photo has passed.%s' % (v['closes'][11:16], stake)}
+    return {'kind': 'open', 'title': 'Gate open: ' + v['title'],
+            'body': 'Send a photo by %s.%s' % (v['closes'][11:16], stake)}
+
+
+def plan_gate_notices(channel, now=None):
+    """The notices this channel still owes, each with its gate's id and token."""
+    now = now or datetime.now()
+    today = now.date().isoformat()
+    out = []
+    for ymd in (_date_plus(today, -1), today):
+        plan_commit(ymd, now)
+        for g in storage.plan_gates_on(ymd):
+            n = plan_gate_notice(_plan_view(g, now), now)
+            token = n and '%s:%s' % (channel, n['kind'])
+            if n and token not in g['noticed'].split():
+                out.append(dict(n, id=g['id'], token=token))
+    return out
+
+
 def photo_judge_poll(claude, now=None):
     """The desktop judge's heartbeat. What it must judge, and what it must announce."""
     now = now or datetime.now()
@@ -1485,7 +1523,7 @@ def photo_judge_poll(claude, now=None):
                                   'earlier': [q for q in v['proofs'] if q['id'] < p['id']]})
             if v['fail_key'] and v['state'] in ('failed', 'missed') and v['fail_key'] != g['notified']:
                 notify.append(v)
-    return {'queue': queue, 'notify': notify}
+    return {'queue': queue, 'notify': notify, 'notices': plan_gate_notices('desktop', now)}
 
 
 def photo_verdict_refusal(proof, now=None):

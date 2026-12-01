@@ -2332,8 +2332,34 @@ def post_photo_verdict(id):
 def post_plan_gate_notified(id):
     if _is_assistant_write():
         return jsonify({'error': 'The photo judge is not an assistant tool'}), 403
-    storage.plan_gate_notified(id, str((request.get_json() or {}).get('key') or ''))
+    data = request.get_json() or {}
+    if data.get('notice'):
+        storage.plan_gate_noticed(id, str(data['notice']))
+    else:
+        storage.plan_gate_notified(id, str(data.get('key') or ''))
     return jsonify({'ok': True})
+
+
+# The phone's half of a photo gate's notices (qr_judge.plan_gate_notices): the
+# server is always up, where the desktop that judges may be closed. Run by the
+# process that owns the db, from __main__. Marked only once SENT, so a failed
+# send is tried again while its window is still open.
+PLAN_NOTICE_S = 30
+
+
+def _send_plan_notices():
+    for n in qr_judge.plan_gate_notices('phone'):
+        if _push(n['title'], n['body']):
+            storage.plan_gate_noticed(n['id'], n['token'])
+
+
+def _plan_notice_loop():
+    while True:
+        try:
+            _send_plan_notices()
+        except Exception as e:
+            print(f'plan gate notice failed: {e}')
+        time.sleep(PLAN_NOTICE_S)
 
 
 @app.route('/gate-photos/<name>')
@@ -3260,7 +3286,7 @@ CONFIG_KEYS = [
     {'key': 'notify_user', 'label': 'Notify user',
      'hint': 'pushover only'},
     {'key': 'notify_live', 'label': 'Notifications live',
-     'hint': 'blank = dry run: arrivals are resolved and logged, nothing is sent'},
+     'hint': 'blank = dry run: nothing is sent, neither arrivals nor photo gates'},
     {'key': 'geocode_user_agent', 'label': 'Geocoder contact',
      'hint': 'OpenStreetMap requires a real contact, e.g. "qpa (you@example.com)" '
              '— address search is off until it is set'},
@@ -3995,6 +4021,17 @@ def _haversine_m(a_lat, a_lng, b_lat, b_lng):
     return 2 * R * math.asin(math.sqrt(h))
 
 
+# A notification to the phone, as Settings -> Connections says to send it. False
+# is a dry run (not live); a failed send raises.
+def _push(title, message):
+    if not (config.get('notify_live') or '').strip():
+        return False
+    aggregator.notify(
+        config.get('notify_kind', 'ntfy'), config.get('notify_url', ''), message,
+        title=title, token=config.get('notify_token'), user=config.get('notify_user'))
+    return True
+
+
 @app.route('/api/arrival', methods=['POST'])
 def post_arrival():
     data = request.get_json(silent=True) or {}
@@ -4076,10 +4113,7 @@ def post_arrival():
         return jsonify({'dry_run': True, 'location': loc['name'], 'items': len(items),
                         'message': message}), 200
     try:
-        aggregator.notify(
-            config.get('notify_kind', 'ntfy'), config.get('notify_url', ''), message,
-            title=loc['name'], token=config.get('notify_token'),
-            user=config.get('notify_user'))
+        _push(loc['name'], message)
         storage.set_setting('arrival_last_send',
                             f'{datetime.now().isoformat(timespec="seconds")} sent '
                             f'{loc["name"]}: {len(items)} item(s)')
@@ -5264,6 +5298,7 @@ if __name__ == '__main__':
         storage.init_db()
         port = int(os.environ.get('PT_PORT', '5000'))
         print(f'Headless server mode — Flask on 0.0.0.0:{port}, no windows.')
+        threading.Thread(target=_plan_notice_loop, daemon=True).start()
         app.run(host='0.0.0.0', port=port, use_reloader=False)
         sys.exit(0)
 
@@ -5294,6 +5329,7 @@ if __name__ == '__main__':
         t = threading.Thread(target=lambda: app.run(host='0.0.0.0', port=5000, use_reloader=False))
         t.daemon = True
         t.start()
+        threading.Thread(target=_plan_notice_loop, daemon=True).start()
         launch_settings = storage.get_settings()
         panel_hidden = _panel_toggled_off()
 
