@@ -2583,6 +2583,7 @@ function wkCardVerbs(t) {
   if (t.isGroup) {
     const g = (state.groups || []).find(x => x.id === t.groupId);
     return g ? [
+      ...pickVerb('calendar', { flow: 'calendar', group: g.id, label: g.label }),
       ...(g.dur_min > 15 ? [{ label: '15 minutes shorter', run: () => undoableGroupPatch(g, { dur_min: g.dur_min - 15 }, 'shortened a grouping') }] : []),
       ...(g.dur_min < 16 * 60 ? [{ label: '15 minutes longer', run: () => undoableGroupPatch(g, { dur_min: g.dur_min + 15 }, 'lengthened a grouping') }] : []),
       { label: 'Delete grouping', danger: true, run: () => groupDelete(g) },
@@ -2603,6 +2604,7 @@ function wkCardVerbs(t) {
   if (!ev) return [];
   const el = host && host.querySelector(`.wk-ev[data-ev-key="${CSS.escape(t.evKey)}"]`);
   return [
+    ...(el ? pickVerb('calendar', { flow: 'calendar', ...calPickFrom(el) }) : []),
     { label: 'Event details', run: () => openEventPop(t.evKey, el) },
     ...(ev.moved ? [{ label: 'Put back at its calendar time', run: () => unmoveEvent(ev.uid, ev.orig_start) }] : []),
     { label: 'Hide for this day', danger: true, cancel: true,
@@ -3776,6 +3778,18 @@ function initCalWeek() {
     e.stopImmediatePropagation();
   }, true);
   host.addEventListener('contextmenu', wkRestoreMenu);
+  // EMPTY TIME, WHILE PICKING: its menu is File here at that quarter hour
+  // (with Ctrl/⌘-click, the way to pick a time; a plain click is the week's).
+  host.addEventListener('contextmenu', e => {
+    const col = e.target.closest('.wk-col[data-date]');
+    if (!col || e.defaultPrevented || e.target.closest('.tl-block, .tl-gcal-event, .wk-frame, .wk-gate, .wk-pop')) return;
+    const at = calPickFrom(col, e);
+    const v = pickVerb('calendar', at && { flow: 'calendar', ...at });
+    if (!v.length) return;
+    e.preventDefault();
+    openObjectMenu(e.clientX, e.clientY, 'calday', col.dataset.date,
+      [{ ...v[0], label: `File here · ${hhmmToAmPm(clockHHMM(at.minute))}` }]);
+  });
 
   // Pressing a gate says which DAY its menu is about.
   host.addEventListener('pointerdown', e => {
@@ -7910,6 +7924,8 @@ function verbsFor(kind, id, el) {
   objectVerbProviders.forEach(fn => {
     try { (fn(kind, id, el) || []).forEach(v => out.push(v)); } catch (e) {}
   });
+  // A pick's File here leads, whichever surface registered it.
+  out.sort((a, b) => (b.pick ? 1 : 0) - (a.pick ? 1 : 0));
   // Each provider answers only for its own surface, so an object drawn on two
   // of them does not collect both surfaces' idea of "today".
   return out;
@@ -8820,6 +8836,9 @@ function refMenu(x, y, dirPid, row) {
   const name = into ? (refView.lists.find(v => v.id === into) || {}).name : 'Home';
   const items = ['dir', 'list', 'doc'].map(kind => ({
     label: `New ${REF_KIND_WORD[kind]}${into !== dirPid ? ` in ${name}` : ''}`, run: () => refCreate(kind, into) }));
+  if (l && l.kind !== 'dir') {
+    items.unshift(...pickVerb('list', { flow: 'list', kind: l.kind, id: l.id, label: l.name }));
+  }
   if (l) {
     items.push({ label: 'Rename', run: () => refListRename(row.querySelector('.ref-name')) },
                { label: 'Move to…', run: () => refMoveMenu(x, y, l) },
@@ -17412,7 +17431,8 @@ async function fileClarifyOccasion() {
 // calendar or put in a list — and nothing else (Delegate, Defer, contexts and
 // Someday went; notes stay; Show on and Due are the Project flow's). The three
 // flows that need a PLACE show that place's own page beside the sheet — the
-// Projects page, the week, the Lists page — and a click there picks it; on a
+// Projects page, the week, the Lists page — and a Ctrl/⌘-click or File here
+// there picks it (a plain click stays the page's, 2026-12-02); on a
 // phone the sheet steps aside while you pick. File it then writes through the
 // exits that already existed: do, todo, defer (+ project or placement) and
 // reference. No second writer for any of them. A project's own sheet and the
@@ -17428,9 +17448,9 @@ const CLARIFY_FLOWS = [
 const CLARIFY_FLOW_HINT = {
   now: 'Marks it done and moves to the next item. Nothing is filed.',
   todo: 'Goes on the to-do list, available now.',
-  project: 'Click a project or an area on the Projects page to pick it, then File it. Projects works as usual otherwise. Either way it leaves the to-do list.',
-  calendar: 'Click a block or an event to add it there, an empty time to put it at that time, or a grouping to carry it.',
-  list: 'Click a list or document on the Lists page to add it there.',
+  project: 'Ctrl-click a project or an area on the Projects page (or File here on its menu) to pick it, then File it. Clicks work as usual. Either way it leaves the to-do list.',
+  calendar: 'Ctrl-click a block or an event to add it there, an empty time to put it at that time, or a grouping to carry it — or File here on its menu. Clicks work as usual.',
+  list: 'Ctrl-click a list or document on the Lists page (or File here on its menu) to add it there. Clicks work as usual.',
 };
 
 // ONE CLARIFY (2026-10-14, Quentin's instruction): a PROJECT opens in the
@@ -17678,15 +17698,28 @@ function pickHere() {
   return stripPick;
 }
 
-// `File here` on a project's or an area's menu while the Project flow is
-// picking — beside the click. `area` is an id, or 0 / '' for
-// General; a project row passes `projectId`.
-function clarifyPickVerb({ projectId, area }) {
+// `File here` on a thing's menu while a flow is picking — with Ctrl/⌘-click,
+// the way to pick, and the finger's. `pick` is what clarifyTakePick takes;
+// `pick: true` on the verb puts it first wherever a menu gathers verbs.
+function pickVerb(flow, pick) {
   const pk = pickHere();
-  if (!pk || pk.flow !== 'project') return [];
-  return [{ label: 'File here', run: () => clarifyTakePick(projectId
-    ? projectPick(projectId) : { flow: 'project', area }) }];
+  if (!pk || pk.flow !== flow || !pick) return [];
+  return [{ label: 'File here', pick: true, run: () => clarifyTakePick(pick) }];
 }
+
+// A project's or an area's: `area` is an id, or 0 / '' for General; a
+// project row passes `projectId`.
+function clarifyPickVerb({ projectId, area }) {
+  return pickVerb('project', projectId ? projectPick(projectId) : { flow: 'project', area });
+}
+
+// A block's or an event's on the Calendar, its card included (wkCardVerbs
+// asks verbsFor for blocks; events and groupings ask pickVerb themselves).
+registerObjectVerbs('clarify-pick', (kind, id, el) => {
+  if (!el || !el.closest || !el.closest('#cal-overlay') || !el.matches('.tl-block, .tl-gcal-event')) return [];
+  const at = calPickFrom(el);
+  return at ? pickVerb('calendar', { flow: 'calendar', ...at }) : [];
+});
 
 // THE STRIP'S PICK, WORKED ON THIS WINDOW'S PAGE (the main window's side of
 // _app_pick): `{ flow, from }`, `from` being where this window was, so it goes
@@ -17784,10 +17817,13 @@ function wkColAt(col, clientY, less, len) {
   return { date, minute, snapped };
 }
 
-// While picking, a click on what the flow picks is the pick and nothing else:
-// on the WINDOW in the capture phase, ahead of each page's own handlers (the
-// Calendar's menus, a project row's clarify, a list row's opening). Anything
-// else on the page — a directory, the week's paging — works as it always does.
+// While picking, a CTRL/⌘-CLICK on what the flow picks is the pick and nothing
+// else: on the WINDOW in the capture phase, ahead of each page's own handlers.
+// A PLAIN CLICK IS THE PAGE'S (2026-12-02, Quentin's instruction, reversing
+// 2026-11-01's click-picks: "maintain full functionality of tabs when I'm in
+// clarify mode" — a click in an area to start a project was taken as a pick).
+// The other way to pick is File here on the thing's menu (pickVerb), which is
+// also the finger's.
 const CLARIFY_PICK_TARGETS = {
   calendar: '#cal-overlay .tl-block, #cal-overlay .tl-gcal-event, #cal-overlay .wk-col[data-date], '
     + '#cal-groups .cg-group[data-group]',
@@ -17797,7 +17833,7 @@ const CLARIFY_PICK_TARGETS = {
 };
 window.addEventListener('click', e => {
   const pk = pickHere();
-  if (!pk || !CLARIFY_PICK_TARGETS[pk.flow]) return;
+  if (!pk || !CLARIFY_PICK_TARGETS[pk.flow] || !(e.ctrlKey || e.metaKey)) return;
   if (e.target.closest('#clarify-sheet')) return;
   const el = e.target.closest(CLARIFY_PICK_TARGETS[pk.flow]);
   if (!el) return;
@@ -17808,13 +17844,9 @@ window.addEventListener('click', e => {
     clarifyTakePick({ flow: 'list', kind: l.kind, id: l.id, label: l.name });
     return;
   }
-  // A CLICK PICKS, IT NEVER FILES (2026-11-01, Quentin's instruction,
-  // narrowing 2026-10-28's Ctrl-click-only: "I don't want you to automatically
-  // file for me, that's all"). A click on a project or an area selects it in
-  // the sheet, and nothing is filed until File it — 2026-10-22's
-  // area-files-at-once stays reversed. Every other row on Projects still works
-  // as usual (opening one is a detour, `mapOpenRow`); a finger can also pick
-  // with the row's or heading's menu: File here (clarifyPickVerb).
+  // A PICK NEVER FILES (2026-11-01, Quentin's instruction: "I don't want you
+  // to automatically file for me, that's all"): it selects in the sheet, and
+  // nothing is filed until File it.
   e.preventDefault(); e.stopPropagation();
   if (pk.flow === 'project') {
     clarifyTakePick(el.classList.contains('map-row-project') ? projectPick(parseInt(el.dataset.id))
