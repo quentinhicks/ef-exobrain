@@ -5342,6 +5342,8 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
   background: color-mix(in srgb, var(--cg-color) 12%, transparent);
   padding: 1px 5px; font: 10px var(--font-mono); color: var(--text-primary);
 }
+/* Slotted against a block's edge: the outline goes solid. */
+.cg-ghost-snap { border-style: solid; }
 #cal-overlay.cal-wk #right-panel,
 #cal-overlay.cal-wk #cal-strips { display: none; }
 

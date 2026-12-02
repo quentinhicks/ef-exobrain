@@ -4620,13 +4620,13 @@ function wireCalGroups(host) {
           const hit = ev && document.elementFromPoint(ev.clientX, ev.clientY);
           const col = hit && hit.closest('#cal-week .wk-col[data-date]');
           clear();
-          at = col ? { col, ...wkColAt(col, ev.clientY, grab) } : null;
+          at = col ? { col, ...wkColAt(col, ev.clientY, grab, g.dur_min) } : null;
           if (!at) return;
           const rg = calWeek.range;
           const base = at.date === col.dataset.date ? 0 : DAY_MIN;
           const top = Math.round((at.minute + base - rg.start) / 60 * WK_HOUR_PX);
           const ghost = document.createElement('div');
-          ghost.className = 'cg-ghost';
+          ghost.className = `cg-ghost${at.snapped ? ' cg-ghost-snap' : ''}`;
           ghost.style.cssText = `top:${top}px;height:${Math.round(g.dur_min / 60 * WK_HOUR_PX)}px;--cg-color:${g.color}`;
           ghost.textContent = `${hhmmToAmPm(clockHHMM(at.minute))}–${hhmmToAmPm(clockHHMM((at.minute + g.dur_min) % DAY_MIN))}`;
           col.appendChild(ghost);
@@ -17761,13 +17761,27 @@ function calPickFrom(el, e) {
 // minute past midnight belonging to the next date. Asked by a pick and by a
 // grouping's drop alike. `less` is minutes to take off first (where in a
 // dragged box it was grabbed).
-function wkColAt(col, clientY, less) {
+// A BOX SLOTS IN AGAINST A BLOCK (2026-12-02, Quentin's instruction): given
+// `len` (the dragged box's length), a drop within WK_SNAP_PX of where a block
+// in the column ENDS puts the box's top there — or its bottom where one
+// STARTS — instead of on the quarter hour; `snapped` says it did.
+const WK_SNAP_PX = 10;
+function wkColAt(col, clientY, less, len) {
   const r = col.getBoundingClientRect(), rg = calWeek.range;
-  let minute = rg.start + Math.min(1, Math.max(0, (clientY - r.top) / r.height)) * (rg.end - rg.start) - (less || 0);
-  minute = Math.max(rg.start, Math.round(minute / 15) * 15);
+  const raw = rg.start + Math.min(1, Math.max(0, (clientY - r.top) / r.height)) * (rg.end - rg.start) - (less || 0);
+  let minute = Math.round(raw / 15) * 15, snapped = false;
+  if (len) {
+    let best = WK_SNAP_PX / r.height * (rg.end - rg.start);
+    col.querySelectorAll('.wk-block:not(.tl-block-cancelled)').forEach(b => {
+      for (const m of [parseInt(b.dataset.endMin), parseInt(b.dataset.startMin) - len]) {
+        if (Math.abs(m - raw) < best) { best = Math.abs(m - raw); minute = m; snapped = true; }
+      }
+    });
+  }
+  minute = Math.max(rg.start, minute);
   let date = col.dataset.date;
   if (minute >= DAY_MIN) { date = localDatePlusDays(date, 1); minute -= DAY_MIN; }
-  return { date, minute };
+  return { date, minute, snapped };
 }
 
 // While picking, a click on what the flow picks is the pick and nothing else:
