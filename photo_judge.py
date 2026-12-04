@@ -77,7 +77,7 @@ def _hhmm(minute):
     return '%02d:%02d' % ((minute // 60) % 24, minute % 60)
 
 
-# A failure, said out loud: a desktop notification and a sound. No new
+# A notice, said out loud: a desktop notification and a sound. No new
 # dependency on either platform — PowerShell's WinRT toast on Windows,
 # osascript on macOS. The words travel in the environment, never the script.
 def notify(title, body, failure=True):
@@ -85,11 +85,20 @@ def notify(title, body, failure=True):
     if sys.platform == 'win32':
         import winsound
         winsound.MessageBeep(winsound.MB_ICONHAND if failure else winsound.MB_ICONASTERISK)
+        # A REMINDER, not a plain toast (2026-12-04): under Do Not Disturb a
+        # plain toast goes straight to the notification centre with no banner
+        # or sound, so every notice was delivered and none was seen. Windows'
+        # priority list lets reminders through by default; one stays on
+        # screen until dismissed, which is why it carries the Dismiss button.
         script = (
             "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
             "ContentType = WindowsRuntime] > $null;"
-            "$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
-            "[Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
+            "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, "
+            "ContentType = WindowsRuntime] > $null;"
+            "$t = [Windows.Data.Xml.Dom.XmlDocument]::new();"
+            "$t.LoadXml('<toast scenario=\"reminder\"><visual><binding template=\"ToastGeneric\">"
+            "<text/><text/></binding></visual><actions><action content=\"Dismiss\" "
+            "arguments=\"dismiss\" activationType=\"system\"/></actions></toast>');"
             "$x = $t.GetElementsByTagName('text');"
             "$x.Item(0).AppendChild($t.CreateTextNode($env:QPA_TITLE)) > $null;"
             "$x.Item(1).AppendChild($t.CreateTextNode($env:QPA_BODY)) > $null;"
