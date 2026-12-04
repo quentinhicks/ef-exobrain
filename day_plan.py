@@ -55,7 +55,11 @@
 # Times are 12-hour without am/pm, so each is read as the first reading at or
 # after the line before it: 8:55 then 9:10 then 1 (13:00) then 3:30 (15:30).
 # An hour over 12 is already 24-hour. Minutes from the date's midnight; a plan
-# may run past it (end up to 2880), the day_block convention.
+# may run past it (end up to 2880), the day_block convention. A PLAN'S NIGHT
+# IS ITS OWN (2026-12-03, Quentin's instruction: wrap past midnight): a line
+# may also START after midnight — `11:30-12:30` then `12:30-1` then `1-2` —
+# up to `NIGHT_END` (06:00 next morning, where the first line's reading
+# starts); past that a line is the next day's and is skipped.
 
 import re
 
@@ -73,9 +77,13 @@ STRIKE_RE = re.compile(r'~~(.+?)~~', re.S)
 # the afternoon. A frame is read from 07:00 whatever stands before it.
 FIRST_REF = 6 * 60
 FRAME_REF = 7 * 60
+NIGHT_END = 1440 + FIRST_REF
 
 
 def _pick(h, m, after, strict):
+    # 24 is midnight written as the end of the day (`23-24.`), never 0.
+    if h == 24 and m == 0:
+        return next((c for c in (1440, 2880) if (c > after if strict else c >= after)), 2880)
     if h > 23 or m > 59:
         return None
     base = (h if h > 12 else h % 12) * 60 + m
@@ -96,7 +104,7 @@ def _span(m, ref):
     if s is None:
         return None
     e = _pick(int(m.group(5)), int(m.group(6) or 0), s, True)
-    if e is None or e <= s or s >= 1440 or e > 2880:
+    if e is None or e <= s or s >= NIGHT_END or e > 2880:
         return None
     return s, e
 
@@ -266,7 +274,8 @@ def hex_id(item_id):
 
 def task_line(indent, content, item_id, struck=False):
     words = f'~~{content}~~' if struck else content
-    return f"{' ' * indent}* {words} [{hex_id(item_id)}]"
+    tag = f' [{hex_id(item_id)}]' if item_id is not None else ''
+    return f"{' ' * indent}* {words}{tag}"
 
 
 def with_id(line, item_id):
@@ -387,16 +396,18 @@ def _settle(lines, want):
     return None
 
 
-def insert_block(text, start, end, label, tasks):
+# `gate`: written as a `!` line (a photo gate moved to groupings and put
+# back), standing alone — a gate never nests under a category's header.
+def insert_block(text, start, end, label, tasks, gate=False):
     lines = text.split('\n') if (text or '').strip() else []
     old = [r for r in _readings(text or '') if not r[3]]
-    nest = _nest_under(text or '', start, end, label, tasks)
+    nest = not gate and _nest_under(text or '', start, end, label, tasks)
     if nest:
         lines, origin, want, at = nest
     else:
         tops = parse(text or '', stretch=False)['items']
         at = next((it['line'] - 1 for it in tops if it['start'] > start), len(lines))
-        new = [f'{clock(start)}-{clock(end)}. {label}'] + [task_line(2, c, i) for c, i in tasks]
+        new = [f'{"!" if gate else ""}{clock(start)}-{clock(end)}. {label}'] + [task_line(2, *t) for t in tasks]
         origin = list(range(len(lines)))
         lines[at:at] = new
         origin[at:at] = [None] * len(new)
@@ -462,7 +473,7 @@ def _nest_under(text, start, end, label, tasks):
             want[head + 1] = (nb0['start'], nb0['end'])
             at = head + 1 if first else head + 1 + len(kid)
         new = [f'{pad}{clock(start)}-{clock(end)}. {join_label("", title, loc)}'] + \
-              [task_line(len(pad) + 2, c, i) for c, i in tasks]
+              [task_line(len(pad) + 2, *t) for t in tasks]
         lines[at:at] = new
         origin[at:at] = [None] * len(new)
         want = {(i + len(new) if i >= at else i): se for i, se in want.items()}
@@ -473,6 +484,40 @@ def _nest_under(text, start, end, label, tasks):
             origin[head] = None
         return lines, origin, want, at
     return None
+
+
+# TYPED LINES NEST THE SAME WAY (2026-12-03, Quentin's instruction:
+# `6-7. Recruiting: #1` then `7-8. Recruiting: #2` becomes `6-8.
+# Recruiting:` over `6-7. #1` and `7-8. #2`). A top-level block beside one
+# of its own category is taken out and put back in, so it lands where a
+# block put down would (_nest_under), tasks and all. Only where one of the
+# pair is NEW against `base` (the text the writer's field started from), so
+# a plan nobody touched is not restructured; and only a line with a title of
+# its own, so `7-8. Recruiting:` half-typed is left alone.
+def nest_typed(text, base):
+    key = lambda it: (it['start'], it['end'], full_label(it).lower())
+    old = {key(it) for it in parse(base or '', stretch=False)['items']}
+    loose = lambda it: not (it['struck'] or it['gate'])
+    for _ in range((text or '').count('\n') + 1):
+        tops, wide = parse(text, stretch=False)['items'], parse(text)['items']
+        # The new line moves first; the old one only if the new one cannot
+        # (taking a line out may leave the next unreadable, e.g. past 12).
+        moves = sorted((b for b in tops if loose(b) and not b['kids'] and b['cat'] and b['title'] and any(
+            a is not b and loose(a) and (a['title'] or a['kids'])
+            and a['cat'].lower() == b['cat'].lower()
+            and aw['start'] <= b['end'] and aw['end'] >= b['start']
+            and not (key(a) in old and key(b) in old)
+            for a, aw in zip(tops, wide))), key=lambda b: key(b) in old)
+        for move in moves:
+            rest, err = remove_block(text, move)
+            out = rest and insert_block(rest, move['start'], move['end'], full_label(move),
+                                        [(t['text'], t['id'], t['struck']) for t in move['tasks']])[0]
+            if out and key(move) not in {key(it) for it in parse(out, stretch=False)['items']}:
+                text = out
+                break
+        else:
+            return text
+    return text
 
 
 # The block on `line` (1-based) — or, by `start` and `label`, the one an
@@ -522,8 +567,9 @@ def template(text):
 def remove_block(text, it):
     if it['kids']:
         return None, 'It holds blocks of its own: take those out of the plan first.'
-    if it['gate']:
-        return None, 'A photo gate stays in its plan.'
+    # A photo gate comes out too (2026-12-03, Quentin's instruction): until
+    # its window opens. The plan's lock (qr_judge.plan_lock_refusal, asked
+    # by every write of the text) refuses it from then on.
     lines = (text or '').split('\n')
     gone = {it['line'] - 1} | {t['line'] - 1 for t in it['tasks']}
     old = [r for r in _readings(text) if not r[3] and r[0] - 1 not in gone]

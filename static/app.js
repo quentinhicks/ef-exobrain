@@ -1340,7 +1340,7 @@ async function openDayPlan(d, line) {
   const p = await apiGet(`/api/day-plan/${d}`, dayPlanOf(d));
   if (!p) { toast('Could not read that day’s plan'); return; }
   // One undo per sitting with a day's plan, back to the text it opened on.
-  Object.assign(dayPlanSheet, { open: true, date: d, base: p.body, server: p.body, logged: false, failed: false });
+  Object.assign(dayPlanSheet, { open: true, date: d, base: p.body, server: p.body, logged: false, failed: false, nest: true });
   renderDayPlanSheet(p);
   if (calWeek.on) renderCalWeek();
   const ta = document.getElementById('dp-text');
@@ -1417,6 +1417,10 @@ function renderDayPlanSheet(p) {
   const d = dayPlanSheet.date;
   wireMdField(ta, { highlight: dpHighlight, shortcuts: false });
   wireNotesAutosave(ta, body => saveDayPlan(d, body));
+  // TYPED LINES NEST (2026-12-03): a new line beside one of its category is
+  // nested under it by the save (day_plan.nest_typed). Undoing that in the
+  // field means "keep them apart", so nesting stops for this sitting.
+  ta.addEventListener('input', e => { if (e.inputType === 'historyUndo') dayPlanSheet.nest = false; });
   paintDayPlanSheet(p);
   sheet.querySelector('#dp-close').addEventListener('click', () => closeDayPlan());
   sheet.querySelector('#dp-replaces').addEventListener('click', async () => {
@@ -1513,7 +1517,7 @@ async function saveDayPlan(d, body) {
   const mine = dayPlanSheet.date === d;
   if (mine && body === dayPlanSheet.server) return;
   const res = await apiSend(`/api/day-plan/${d}`, 'PUT',
-    mine ? { body, base: dayPlanSheet.server } : { body }).catch(() => null);
+    mine ? { body, base: dayPlanSheet.server, nest: dayPlanSheet.nest } : { body }).catch(() => null);
   if (!res || !res.ok) {
     if (mine) dayPlanSheet.failed = true;
     // A refusal says why (a photo gate's line locks when its window opens).
@@ -3045,9 +3049,10 @@ function calWeekRange(dates) {
   if (end <= start) end += DAY_MIN;
   dates.forEach(d => {
     const day = calWeek.days[d] || {};
-    // Not yesterday's overnight tail: its own day already carries its end
-    // past midnight, and counting the tail would pull every column to 00:00.
-    drawnSegments(day.segments || []).map(segmentRow).filter(s => s.planDate && !s.cont)
+    // Only this day's own plan: yesterday's night (a tail, or a line that
+    // starts after midnight) is already drawn past 24:00 on its own day, and
+    // counting it here would pull every column to 00:00.
+    drawnSegments(day.segments || []).map(segmentRow).filter(s => s.planDate === d)
       .forEach(s => {
         start = Math.min(start, s.startMin);
         end = Math.max(end, s.endMin);
@@ -4418,6 +4423,7 @@ function renderCalGroups() {
       return `<div class="cg-group" data-group="${g.id}"
         style="--cg-color:${g.color};min-height:${Math.max(16, Math.round(g.dur_min / 60 * WK_HOUR_PX) - 1)}px">
         <div class="cg-row">
+          ${g.gate ? '<span class="cg-cat" title="A photo gate: put back on a day, it is one again">!</span>' : ''}
           ${g.category ? `<span class="cg-cat">${escHtml(g.category)}</span>` : ''}
           <input class="cg-name" value="${escHtml(g.title)}" placeholder="${escHtml(title)}" aria-label="Grouping name">
           ${g.loc ? `<span class="cg-cat">@ ${escHtml(g.loc)}</span>` : ''}
@@ -4470,8 +4476,10 @@ async function undoableGroupPlace(id, date, minute) {
 }
 
 // ANY PLAN BLOCK TAKEN OFF ITS DAY becomes a grouping (its line and its `*`
-// lines leave the plan). A block holding blocks, or a gate, is refused in
-// words. The undo puts the grouping back down where the block was.
+// lines leave the plan). A block holding blocks is refused in words, and so
+// is a photo gate whose window has opened (the plan's lock); before that a
+// gate goes too, and stays a gate in groupings. The undo puts the grouping
+// back down where the block was.
 async function undoablePlanFloat(date, line) {
   const res = await groupWrite('moved a plan block to groupings',
     () => apiSend('/api/plan-blocks/float', 'POST', { date, line }),
@@ -4537,7 +4545,7 @@ function groupDelete(g) {
   return groupWrite(`deleted "${g.label}"`,
     () => apiSend(`/api/groups/${g.id}`, 'DELETE'),
     () => apiSend('/api/groups', 'POST', { id: g.id, label: g.label, dur_min: g.dur_min,
-                                           tasks: g.tasks.map(t => t.id) }));
+                                           tasks: g.tasks.map(t => t.id), gate: !!g.gate }));
 }
 
 // A GROUPING'S CARD (2026-11-29, Quentin's instruction: "right click a

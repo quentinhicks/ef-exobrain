@@ -25,7 +25,7 @@ What this file holds (2026-10-28, Quentin's design "Calendar Plan"):
 import os
 import sys
 import tempfile
-from datetime import date as date_cls, timedelta
+from datetime import date as date_cls, datetime, timedelta
 
 os.chdir(tempfile.mkdtemp())
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -463,6 +463,71 @@ body = storage.get_day_plan(d)['body']
 check('a grouping carrying a to-do is put down under its category, the to-do with it',
       r.status_code == 200 and body.startswith('9-12. COS333:\n  9-11. A4\n  11-12. A5\n    * Read spec ['), (r.status_code, body))
 storage.set_day_plan(d, '')
+
+# TYPED LINES NEST (2026-12-03, Quentin's instruction): a new line beside
+# one of its category nests as a block put down would — through the plan's
+# PUT only when its field asks (`nest`), never for an undo's restore.
+two = '6-7. Recruiting: #1\n7-8. Recruiting: #2'
+check('a typed line beside its category nests under a header over both',
+      day_plan.nest_typed(two, '6-7. Recruiting: #1') == '6-8. Recruiting:\n  6-7. #1\n  7-8. #2',
+      day_plan.nest_typed(two, '6-7. Recruiting: #1'))
+check('a plan nobody touched is left as written', day_plan.nest_typed(two, two) == two)
+check('a half-typed line (no title yet) is left alone',
+      day_plan.nest_typed('6-7. Recruiting: #1\n7-8. Recruiting:', '6-7. Recruiting: #1')
+      == '6-7. Recruiting: #1\n7-8. Recruiting:')
+check('a gate never nests', day_plan.nest_typed('6-7. Recruiting: #1\n!7-8. Recruiting: photo', '')
+      == '6-7. Recruiting: #1\n!7-8. Recruiting: photo')
+three = day_plan.nest_typed('6-7. R: a\n  * one [1a]\n7-8. R: b\n  * ~~two~~ [2b]\n8-9. R: c', '')
+check('three in a row nest under one header, tasks (crossed out too) with them',
+      three == '6-9. R:\n  6-7. a\n    * one [1a]\n  7-8. b\n    * ~~two~~ [2b]\n  8-9. c', three)
+d = '2031-06-04'
+r = client.put(f'/api/day-plan/{d}', json={'body': two, 'base': '', 'nest': True}).get_json()
+check("the field's PUT nests", r['body'] == '6-8. Recruiting:\n  6-7. #1\n  7-8. #2', r['body'])
+r = client.put(f'/api/day-plan/{d}', json={'body': two}).get_json()
+check('a PUT without `nest` (an undo) stores the text exactly', r['body'] == two, r['body'])
+storage.set_day_plan(d, '')
+
+# A PHOTO GATE GOES TO GROUPINGS BEFORE ITS WINDOW (2026-12-03, Quentin's
+# instruction), stays a gate there, and goes back as one; inside the window
+# the plan's lock refuses it.
+far = '2031-06-05'
+storage.set_day_plan(far, '9-10. COS333: A4\n!11-12. Photo of Q1')
+r = client.post('/api/plan-blocks/float', json={'date': far, 'line': 2})
+g = r.get_json()
+check('a gate before its window moves to groupings, still a gate',
+      r.status_code == 200 and g.get('gate') == 1 and storage.get_day_plan(far)['body'] == '9-10. COS333: A4',
+      (r.status_code, g))
+client.post(f"/api/groups/{g['id']}/place", json={'date': far, 'start_min': 13 * 60})
+check('put back down it is a `!` line again',
+      storage.get_day_plan(far)['body'] == '9-10. COS333: A4\n!13-14. Photo of Q1', storage.get_day_plan(far)['body'])
+storage.set_day_plan(far, '')
+now = datetime.now()
+today = now.date().isoformat()
+m = now.hour * 60 + now.minute
+if 30 <= m < 1380:
+    storage.set_day_plan(today, f'!{day_plan.clock(m - 20)}-{day_plan.clock(m + 30)}. Photo now')
+    r = client.post('/api/plan-blocks/float', json={'date': today, 'line': 1})
+    check('inside its window a gate stays in its plan', r.status_code == 409, r.get_json())
+
+# A PLAN'S NIGHT IS ITS OWN (2026-12-03, Quentin's instruction): lines read
+# on past midnight, start there too, and `24` is midnight.
+P = day_plan.parse('22-23:30. A\n11:30-12:30. B\n12:30-1. C\n1-2. D')
+check('lines starting after midnight are read on, not skipped',
+      [(i['start'], i['end']) for i in P['items']] == [(1320, 1410), (1410, 1470), (1470, 1500), (1500, 1560)]
+      and not P['skipped'], P)
+P = day_plan.parse('23-24. A\n0-1. B\n9-10. C')
+check('24 is midnight; past 06:00 the next morning a line is skipped',
+      [(i['start'], i['end']) for i in P['items']] == [(1380, 1440), (1440, 1500)] and len(P['skipped']) == 1, P)
+check('a night line nests under its category across midnight',
+      day_plan.nest_typed('23-24. Night: a\n12-1. Night: b', '23-24. Night: a') == '23-1. Night:\n  23-24. a\n  0-1. b')
+n1 = '2031-06-06'
+storage.set_day_plan(n1, '22-23. A\n12:30-1:30. Late')
+after = (date_cls.fromisoformat(n1) + timedelta(days=1)).isoformat()
+own = [(s['start'], s['end']) for s in storage.block_segments_for(n1) if s['label'] == 'Late']
+nxt = [(s['start'], s['end']) for s in storage.block_segments_for(after) if s['label'] == 'Late']
+check('a line after midnight draws past 24:00 on its day and early on the next',
+      own == [(1470, 1530)] and nxt == [(30, 90)], (own, nxt))
+storage.set_day_plan(n1, '')
 
 print()
 print(f'{len(fails)} FAILED' if fails else 'All checks passed.')

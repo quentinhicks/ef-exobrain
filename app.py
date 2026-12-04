@@ -2141,7 +2141,8 @@ def groups_route():
         return jsonify({'error': err}), 400
     # `id` and `tasks` are only ever sent by an undo replaying a delete.
     return jsonify(storage.create_group(body['label'], body['dur_min'], id=data.get('id') or None,
-                                        tasks=[int(t) for t in data.get('tasks') or []])), 201
+                                        tasks=[int(t) for t in data.get('tasks') or []],
+                                        gate=data.get('gate') is True)), 201
 
 
 @app.route('/api/groups/<int:id>', methods=['PATCH', 'DELETE'])
@@ -2207,7 +2208,7 @@ def plan_block_float():
     plan = _write_day_plan(ymd, text, base)
     if plan.get('refused'):
         return jsonify({'error': plan['refused']}), 409
-    g = storage.create_group(fields['label'], fields['dur_min'], tasks=fields['tasks'])
+    g = storage.create_group(fields['label'], fields['dur_min'], tasks=fields['tasks'], gate=fields['gate'])
     return jsonify(dict(g, from_start=fields['start'], from_date=ymd))
 
 
@@ -2242,7 +2243,7 @@ def day_plan_route(ymd):
     # `base`: the text the writer's field started from, so the tasks it never
     # saw (written in by the server meanwhile) are not read as removed.
     base = data.get('base') if isinstance(data.get('base'), str) else None
-    plan = _write_day_plan(ymd, data['body'], base)
+    plan = _write_day_plan(ymd, data['body'], base, nest=data.get('nest') is True)
     if plan.get('refused'):
         return jsonify({'error': plan['refused']}), 409
     return jsonify(plan)
@@ -2256,8 +2257,8 @@ def day_plan_route(ymd):
 # elsewhere under an open gate is not read as this save changing the gate.
 # A crossed-out task is finished through the one door; one that could not be
 # (a sheet that refused its tick) stays, and the next save asks again.
-def _write_day_plan(ymd, body, base):
-    plan = storage.set_day_plan(ymd, body, base,
+def _write_day_plan(ymd, body, base, nest=False):
+    plan = storage.set_day_plan(ymd, body, base, nest=nest,
                                 guard=lambda old, new: qr_judge.plan_lock_refusal(ymd, new, old=old))
     if plan.get('refused'):
         return plan

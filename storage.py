@@ -1514,6 +1514,10 @@ def init_db():
         conn.execute('SELECT group_id FROM day_block LIMIT 1')
     except Exception:
         conn.execute('ALTER TABLE day_block ADD COLUMN group_id INTEGER')
+    # A PHOTO GATE MOVED TO GROUPINGS STAYS ONE (2026-12-03): put back down
+    # it is written as a `!` line again.
+    if 'gate' not in {r[1] for r in conn.execute('PRAGMA table_info(block_group)')}:
+        conn.execute('ALTER TABLE block_group ADD COLUMN gate INTEGER NOT NULL DEFAULT 0')
     # A DAY'S PLAN, AS TEXT (2026-10-28, Quentin's design "Calendar Plan"):
     # one row per date, the text he wrote. Its blocks are never stored —
     # block_segments_for parses it (day_plan.py) on every read, so editing a
@@ -3616,11 +3620,16 @@ def plan_suggestion(ymd):
 # `guard(stored, merged)` is asked of the text the save would store (the
 # photo gates' lock, qr_judge.plan_lock_refusal): a refusal writes nothing —
 # no item minted, no placement moved — and comes back as `refused`.
-def set_day_plan(ymd, body, base=None, guard=None):
+def set_day_plan(ymd, body, base=None, guard=None, nest=False):
     conn = get_conn()
     row = conn.execute('SELECT body FROM day_plan WHERE date = ?', (ymd,)).fetchone()
     stored = row['body'] if row else ''
-    body, complete = _plan_sync(conn, ymd, body or '', stored if base is None else base, stored)
+    base = stored if base is None else base
+    # `nest`: the plan's own field, typed in — a new line beside one of its
+    # category nests under it (day_plan.nest_typed). Never for an undo or a
+    # restore, which put back exactly the text they hold.
+    body = day_plan.nest_typed(body or '', base) if nest else (body or '')
+    body, complete = _plan_sync(conn, ymd, body, base, stored)
     refusal = guard and guard(stored, body)
     if refusal:
         conn.rollback()
@@ -5513,10 +5522,10 @@ def get_group(id):
 
 
 # `id` and `tasks` come only from an undo replaying a delete.
-def create_group(label, dur_min, id=None, tasks=()):
+def create_group(label, dur_min, id=None, tasks=(), gate=False):
     conn = get_conn()
-    cur = conn.execute('INSERT INTO block_group (id, label, dur_min) VALUES (?, ?, ?)',
-                       (id or None, label, int(dur_min)))
+    cur = conn.execute('INSERT INTO block_group (id, label, dur_min, gate) VALUES (?, ?, ?, ?)',
+                       (id or None, label, int(dur_min), 1 if gate else 0))
     gid = id or cur.lastrowid
     for n, item_id in enumerate(tasks):
         conn.execute('INSERT OR IGNORE INTO block_group_task (group_id, item_id, position) VALUES (?, ?, ?)',
@@ -5594,7 +5603,7 @@ def group_plan_text(id, ymd, start_min):
     body = get_day_plan(ymd)['body']
     start = int(start_min)
     text, line = day_plan.insert_block(body, start, start + g['dur_min'], g['label'],
-                                       [(t['text'], t['id']) for t in g['tasks']])
+                                       [(t['text'], t['id']) for t in g['tasks']], gate=bool(g.get('gate')))
     if text is None:
         return None, None, 'That time cannot be written into the plan without changing its other lines.'
     return text, line, None
@@ -5612,7 +5621,7 @@ def plan_block_group(ymd, line=None, start=None, label=None):
         return None, None, err
     tasks = [t['id'] for t in it['tasks'] if t['id'] and not t['struck']]
     return text, {'label': day_plan.full_label(it), 'dur_min': max(15, it['end'] - it['start']),
-                  'tasks': tasks, 'start': it['start']}, None
+                  'tasks': tasks, 'start': it['start'], 'gate': it['gate']}, None
 
 
 # A grouping placed before 2026-11-28 was a day_block (group_id); placing
