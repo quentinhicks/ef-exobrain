@@ -846,6 +846,16 @@ def init_db():
     except Exception:
         conn.execute('ALTER TABLE inbox_item ADD COLUMN list_id INTEGER REFERENCES ref_list(id)')
         conn.commit()
+    # ONE CAPTURE, ONE ITEM (2026-12-07, Quentin's report: captures landing
+    # twice). The key a capture door sends with its create; a create carrying
+    # a key already written returns that row instead (create_inbox_item).
+    try:
+        conn.execute('SELECT capture_key FROM inbox_item LIMIT 1')
+    except Exception:
+        conn.execute('ALTER TABLE inbox_item ADD COLUMN capture_key TEXT')
+        conn.commit()
+    conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_capture_key '
+                 'ON inbox_item(capture_key) WHERE capture_key IS NOT NULL')
     # Delegation (Allen: date everything you hand off): who has it and when to
     # chase. chase_on may stay blank — the date is optional by design.
     try:
@@ -2917,7 +2927,7 @@ def delete_project(id):
 
 
 def create_inbox_item(content, status=None, area_id=None, project_id=None, tags=None,
-                      domain_id=None, list_id=None):
+                      domain_id=None, list_id=None, capture_key=None):
     # Bare capture (no status/area) is still the default — that is "in".
     # The next-actions prompt bar passes status='active' plus an area or a
     # domain to write straight onto a list, skipping the inbox. Neither is
@@ -2931,9 +2941,32 @@ def create_inbox_item(content, status=None, area_id=None, project_id=None, tags=
             conn.close()
             raise ValueError(err)
         status, project_id = 'active', None
-    cur = conn.execute('INSERT INTO inbox_item (content, status, area_id, domain_id, tags, list_id) '
-                       'VALUES (?, ?, ?, ?, ?, ?)',
-                       (content, status, f['area_id'], f['domain_id'], tags or '', list_id))
+    # A WRITE WHOSE ANSWER WAS LOST IS SENT AGAIN WITH THE SAME KEY, and gets
+    # the row it already made (2026-12-07). A capture that timed out had often
+    # landed: the bar put the text back and Enter sent it twice, and the
+    # hotkey fell through from the bridge to the server and posted it twice.
+    # The unique index settles two arriving at once.
+    def keyed():
+        row = conn.execute('SELECT * FROM inbox_item WHERE capture_key = ?',
+                           (capture_key,)).fetchone()
+        return dict(row) if row else None
+    if capture_key:
+        found = keyed()
+        if found:
+            conn.close()
+            return found
+    try:
+        cur = conn.execute('INSERT INTO inbox_item (content, status, area_id, domain_id, tags, list_id, capture_key) '
+                           'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                           (content, status, f['area_id'], f['domain_id'], tags or '', list_id,
+                            capture_key or None))
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        found = keyed() if capture_key else None
+        conn.close()
+        if found:
+            return found
+        raise
     row_id = cur.lastrowid
     conn.commit()
     row = conn.execute('SELECT * FROM inbox_item WHERE id = ?', (row_id,)).fetchone()

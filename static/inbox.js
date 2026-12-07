@@ -36,7 +36,7 @@ async function capture() {
   if (!content) return;
   let res = null;
   try {
-    res = await apiSend('/api/inbox', 'POST', { content });
+    res = await apiSend('/api/inbox', 'POST', { content, capture_key: captureKeyFor(content) });
   } catch (e) { res = null; }
   if (!res || !res.ok) {
     say('Not saved — ' + (res ? `the server said ${res.status}` : 'no connection')
@@ -44,6 +44,7 @@ async function capture() {
     return;
   }
   const item = await res.json().catch(() => ({}));
+  captureKeyDone(content);
   // Only clear what was sent: anything typed while the request was in flight
   // stays.
   if (field.value.trim() === content) field.value = '';
@@ -59,6 +60,6 @@ async function capture() {
 
 field.addEventListener('input', saveDraft);
 field.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); capture(); }
+  if (e.key === 'Enter' && !e.isComposing && !e.repeat) { e.preventDefault(); capture(); }
 });
 field.focus();

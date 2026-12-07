@@ -164,6 +164,34 @@ check("the laptop's range read sees the phone's block, as the day read does",
       any(s['label'] == 'from the phone' for s in day)
       and rng[TODAY]['segments'] == day, len(day))
 
+# ── 8. One capture sent twice is ONE item (2026-12-07) ───────
+# A capture whose answer was lost is sent again with its key — the bar's
+# retry, the hotkey's fallback from the bridge to the server — and sometimes
+# both arrive at once.
+_, first = call('POST', '/api/inbox', {'content': 'sent twice', 'capture_key': 'k-once'})
+_, again = call('POST', '/api/inbox', {'content': 'sent twice', 'capture_key': 'k-once'})
+check('a capture sent again with its key is the same item',
+      first['id'] == again['id'] and inbox_contents().count('sent twice') == 1,
+      (first['id'], again['id'], inbox_contents().count('sent twice')))
+race, ids = threading.Barrier(4), []
+
+
+def resend():
+    race.wait()
+    st, body = call('POST', '/api/inbox', {'content': 'sent at once', 'capture_key': 'k-race'})
+    ids.append((st, body and body['id']))
+
+
+threads = [threading.Thread(target=resend) for _ in range(4)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+check('four copies arriving at once leave ONE item, and each is answered with it',
+      inbox_contents().count('sent at once') == 1 and len({i for _, i in ids}) == 1
+      and all(st == 200 or st == 201 for st, _ in ids), (ids, inbox_contents().count('sent at once')))
+call('POST', '/api/inbox', {'content': 'sent twice'})
+check('the same words WITHOUT the key are a new capture',
+      inbox_contents().count('sent twice') == 2)
+
 server.shutdown()
 for line in ok + bad:
     print(line)

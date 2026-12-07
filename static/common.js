@@ -332,6 +332,25 @@ function sendBatch(asked, copy) {
     }), () => asked.forEach(a => getText(a.path).then(a.resolve, a.reject)));
 }
 
+// ONE CAPTURE, ONE ITEM (2026-12-07, Quentin's report: captures landing
+// twice). A capture that times out has often landed, and its text is kept for
+// another try — so the try sends the SAME key, and the server answers with the
+// row the first one made (storage.create_inbox_item). A key lives until its
+// capture is known saved; new text is a new capture. Every capture door asks
+// here: the bar (captureToInbox) and /inbox. getRandomValues, not
+// randomUUID: the phone reaches the app over plain http.
+let captureKeyPending = null;
+function captureKeyFor(text) {
+  if (!captureKeyPending || captureKeyPending.text !== text) {
+    const b = crypto.getRandomValues(new Uint8Array(12));
+    captureKeyPending = { text, key: Array.from(b, x => x.toString(16).padStart(2, '0')).join('') };
+  }
+  return captureKeyPending.key;
+}
+function captureKeyDone(text) {
+  if (captureKeyPending && captureKeyPending.text === text) captureKeyPending = null;
+}
+
 function apiSend(path, method, body) {
   return fetch(path, body === undefined ? { method } : {
     method,

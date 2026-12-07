@@ -4,6 +4,7 @@ import json
 import datetime
 import urllib.request
 import urllib.error
+import uuid
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,8 +64,13 @@ def _req(url, data=None, method='GET', headers=None, timeout=10):
         return r.read()
 
 
-def local_add(text):
-    body = json.dumps({'content': text}).encode()
+# ONE CAPTURE, ONE KEY (2026-12-07, Quentin's report: captures landing
+# twice). In client mode the bridge on LOCAL forwards to the same server
+# remote_add reaches, and a waking tailnet answers after local_add's 2s: the
+# fallback posted the capture a second time while the first was landing. Both
+# tries carry one key, and the server returns the row the first one made.
+def local_add(text, key):
+    body = json.dumps({'content': text, 'capture_key': key}).encode()
     _req(LOCAL + '/api/inbox', body, 'POST',
          {'Content-Type': 'application/json'}, timeout=2)
 
@@ -77,13 +83,13 @@ def remote_get():
     return [i.get('content', '') for i in json.loads(b or b'[]')]
 
 
-def remote_add(text):
+def remote_add(text, key):
     url = server()
     if not url:
         raise RuntimeError('no PT_SERVER or pt_server in config.json')
     # A plain create on the real inventory — append-only, so there is no
     # read-modify-write and none of the 409-retry the blob needed.
-    _req(url + '/api/inbox', json.dumps({'content': text}).encode(), 'POST',
+    _req(url + '/api/inbox', json.dumps({'content': text, 'capture_key': key}).encode(), 'POST',
          {'Content-Type': 'application/json'}, timeout=10)
 
 
@@ -104,14 +110,15 @@ def do_add():
     if not text:
         write_result('Empty - nothing added')
         return 1
+    key = uuid.uuid4().hex
     try:
-        local_add(text)
+        local_add(text, key)
         write_result('Added to inbox (app)')
         return 0
     except Exception:
         pass
     try:
-        remote_add(text)
+        remote_add(text, key)
         write_result('Added to inbox (server)')
         return 0
     except Exception as e:

@@ -1236,7 +1236,8 @@ def post_inbox():
         item = storage.create_inbox_item(data['content'], status,
                                          data.get('area_id'), data.get('project_id'),
                                          data.get('tags'), domain_id=data.get('domain_id'),
-                                         list_id=data.get('list_id'))
+                                         list_id=data.get('list_id'),
+                                         capture_key=data.get('capture_key'))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     _touch_and_sync_inbox()

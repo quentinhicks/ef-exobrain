@@ -4056,9 +4056,11 @@ function paintUndo() {
 // capture is the one write with no decisions attached, so it stays a single
 // function — which is also the only place that has to own the inverse.
 async function captureToInbox(content) {
-  const res = await apiSend('/api/inbox', 'POST', { content }).catch(() => null);
+  const res = await apiSend('/api/inbox', 'POST', { content, capture_key: captureKeyFor(content) })
+    .catch(() => null);
   if (!res || !res.ok) { toast('Capture failed'); return null; }
   const item = await res.json();
+  captureKeyDone(content);
   // A create inverts to a delete of the new id (see the undo rule).
   pushUndo(`captured "${content}"`, async () => {
     await apiSend(`/api/inbox/${item.id}`, 'DELETE');
@@ -4167,7 +4169,7 @@ function renderBar() {
       input.blur();
       return;
     }
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.repeat) return;
     // stopPropagation, or the clarify sheet's document-level Enter handler
     // (which files the item being clarified) fires off a BAR capture too.
     e.stopPropagation();
