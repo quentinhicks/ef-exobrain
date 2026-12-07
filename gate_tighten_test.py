@@ -189,6 +189,69 @@ check('a close pushed to 02:00 (+1d) does not',
 check('an opening moved earlier to 21:00 does not',
       not qr_judge.window_tightens(n3, FAR, ('21:00', '00:30', 1)))
 
+# -- THE STANDING RULE IS THE SAME RULE (2026-12-07) -----------------------
+# Quentin: "I can move deadlines down but not up", consistently. The gate's
+# own window fields and its schedule used to read the window as covered
+# minutes, the other way round from the lock above: a later deadline applied
+# at once and an earlier one waited 24h. One predicate now, window_within.
+nid6 = storage.qr_create_node('Wake6', 'tok-tight-6', '06:00', '07:00')
+n6 = node_of(nid6)
+
+
+def eases(node, fields):
+    imm, pend = qr_judge.schedule_node_patch(node, fields)
+    return bool(pend) and not imm
+
+
+check('an earlier deadline applies at once', not eases(n6, {'window_end': '06:30'}))
+check('a later deadline waits 24h', eases(n6, {'window_end': '07:30'}))
+check('a later opening applies at once', not eases(n6, {'window_start': '06:15'}))
+check('an earlier opening waits 24h', eases(n6, {'window_start': '05:30'}))
+check('the whole window moved earlier waits (it accepts 05:30)',
+      eases(n6, {'window_start': '05:30', 'window_end': '06:30'}))
+check('the whole window moved later waits',
+      eases(n6, {'window_start': '06:30', 'window_end': '07:30'}))
+
+n7 = node_of(storage.qr_create_node('Sleep7', 'tok-tight-7', '22:00', '01:00', offset_days=1))
+check('a night deadline pulled back over midnight is ONE window, and tightens',
+      not eases(n7, {'window_end': '23:30', 'window_end_offset_days': 0}))
+check('a night deadline pushed to 02:00 (+1d) waits', eases(n7, {'window_end': '02:00'}))
+
+check('a per-day deadline moved earlier applies at once',
+      not eases(n6, {'weekly_windows': json.dumps({'1': {'window_end': '06:45'}})}))
+check('a per-day deadline moved later waits',
+      eases(n6, {'weekly_windows': json.dumps({'1': {'window_end': '07:15'}})}))
+
+r = c.patch(f'/api/accountability/nodes/{nid6}', json={'window_end': '06:40'})
+check('through the route, an earlier deadline lands now',
+      r.status_code == 200 and node_of(nid6)['window_end'] == '06:40', (r.status_code, node_of(nid6)['window_end']))
+r = c.patch(f'/api/accountability/nodes/{nid6}', json={'window_end': '07:40'})
+check('...and a later one is queued, the row untouched',
+      node_of(nid6)['window_end'] == '06:40'
+      and any(p['field'] == 'window_end' for p in storage.qr_get_pending_changes(nid6)))
+
+# The gates sheet saves a NEW schedule and points the gate at it.
+WEEK = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su']
+
+
+def weekly(at, dur, days=WEEK):
+    return storage.create_schedule_source('rule', start=f'{TODAY}T{at}:00', duration=dur,
+                                          recurrenceRules=[{'@type': 'RecurrenceRule', 'frequency': 'weekly',
+                                                            'byDay': [{'@type': 'NDay', 'day': d} for d in days]}])['uid']
+
+
+base = weekly('06:00', 'PT1H')
+n8 = dict(node_of(storage.qr_create_node('Wake8', 'tok-tight-8', '06:00', '07:00')), source_uid=base)
+check('a schedule with an earlier deadline applies at once',
+      not eases(n8, {'source_uid': weekly('06:00', 'PT30M')}))
+check('a schedule with a later deadline waits', eases(n8, {'source_uid': weekly('06:00', 'PT2H')}))
+check('a schedule opening earlier waits', eases(n8, {'source_uid': weekly('05:00', 'PT2H')}))
+check('a schedule moved an hour earlier waits', eases(n8, {'source_uid': weekly('05:00', 'PT1H')}))
+check('a schedule that drops a day waits', eases(n8, {'source_uid': weekly('06:00', 'PT1H', WEEK[:6])}))
+n9 = dict(n8, source_uid=weekly('06:00', 'PT1H', WEEK[:5]))
+check('a schedule that adds a day applies at once',
+      not eases(n9, {'source_uid': weekly('06:00', 'PT1H', WEEK[:6])}))
+
 for line in ok + bad:
     print(line)
 print('\n%d passed, %d failed' % (len(ok), len(bad)))

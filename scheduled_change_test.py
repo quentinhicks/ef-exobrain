@@ -68,40 +68,40 @@ nid = storage.qr_create_node('Wake', 'tok-sched-1', '06:00', '08:00',
                              lat=40.0, lng=-75.0, radius=100)
 node = node_of(nid)
 
-# 09:00 is a LATER start than 06:00 — the loosest thing you can do to a wake
-# gate. Dated to tomorrow, which is less than 24h away for most of the day.
-imm, pend = qr_judge.schedule_node_patch(node, {'window_start': '09:00'},
+# 09:00 is a LATER deadline than 08:00 — the loosest thing you can do to a
+# wake gate. Dated to tomorrow, which is less than 24h away for most of the day.
+imm, pend = qr_judge.schedule_node_patch(node, {'window_end': '09:00'},
                                          effective_from=TOMORROW,
                                          now=datetime.combine(TODAY, datetime.min.time())
                                          + timedelta(hours=20))
 check('a loosening dated inside the 24h window is pushed OUT to 24h',
-      pend['window_start']['apply_at'][:10] == TOMORROW
-      and pend['window_start']['apply_at'][11:16] == '20:00', pend)
+      pend['window_end']['apply_at'][:10] == TOMORROW
+      and pend['window_end']['apply_at'][11:16] == '20:00', pend)
 check('...and it therefore governs the day AFTER the one asked for',
-      pend['window_start']['effective_date'] > TOMORROW, pend)
+      pend['window_end']['effective_date'] > TOMORROW, pend)
 
-imm, pend = qr_judge.schedule_node_patch(node, {'window_start': '09:00'},
+imm, pend = qr_judge.schedule_node_patch(node, {'window_end': '09:00'},
                                          effective_from=WEDNESDAY)
 check('a loosening dated beyond 24h lands exactly on that date',
-      pend['window_start']['effective_date'] == WEDNESDAY
-      and pend['window_start']['apply_at'] == WEDNESDAY + 'T00:00:00', pend)
+      pend['window_end']['effective_date'] == WEDNESDAY
+      and pend['window_end']['apply_at'] == WEDNESDAY + 'T00:00:00', pend)
 check('and nothing about it applies now', not imm, imm)
 
 # A TIGHTENING dated forward waits too. It is still a change nobody asked to
 # happen today, and applying it early would move a deadline under the day.
-imm, pend = qr_judge.schedule_node_patch(node, {'window_start': '05:00'},
+imm, pend = qr_judge.schedule_node_patch(node, {'window_end': '07:00'},
                                          effective_from=WEDNESDAY)
 check('a TIGHTENING dated forward is scheduled, not applied now',
-      not imm and pend['window_start']['effective_date'] == WEDNESDAY, (imm, pend))
+      not imm and pend['window_end']['effective_date'] == WEDNESDAY, (imm, pend))
 
-imm, pend = qr_judge.schedule_node_patch(node, {'window_start': '05:00'})
+imm, pend = qr_judge.schedule_node_patch(node, {'window_end': '07:00'})
 check('...but with no date it still applies at once, as it always did',
-      imm == {'window_start': '05:00'} and not pend, (imm, pend))
+      imm == {'window_end': '07:00'} and not pend, (imm, pend))
 
 # A date already past is not a schedule.
-imm, pend = qr_judge.schedule_node_patch(node, {'window_start': '05:00'},
+imm, pend = qr_judge.schedule_node_patch(node, {'window_end': '07:00'},
                                          effective_from=(TODAY - timedelta(days=2)).isoformat())
-check('a date in the past means now', imm == {'window_start': '05:00'}, (imm, pend))
+check('a date in the past means now', imm == {'window_end': '07:00'}, (imm, pend))
 
 # ── THE FUTURE SHOWS IT ──────────────────────────────────────
 fresh()

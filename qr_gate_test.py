@@ -366,7 +366,7 @@ check('...and the gate keeps its proof', node_row(nid)['proof_mode'] == 'link',
 nid = storage.qr_create_node('Sleep', 'tok-ease-2', '21:00', '23:00',
                              lat=40.0, lng=-75.0, radius=100)
 client.patch(f'/api/accountability/nodes/{nid}', json={'geofence_radius_m': 300})
-client.patch(f'/api/accountability/nodes/{nid}', json={'window_end': '22:30'})
+client.patch(f'/api/accountability/nodes/{nid}', json={'window_end': '23:30'})
 fields = sorted(p['field'] for p in storage.qr_get_pending_changes(nid))
 check('queueing a second easing does not delete the first',
       fields == ['geofence_radius_m', 'window_end'], fields)

@@ -70,7 +70,7 @@ READS = {
         'scan_refusal decides off the scan\'s own tag_days (2026-11-17).',
     'schedule_resolver':
         'schedule_source — a gate\'s source change runs through '
-        'schedule.demands_less and pends if looser.',
+        'qr_judge.is_loosening (window_within, day by day) and pends if looser.',
 
     # ── photo gates (2026-10-30): a `!` line in a day's plan ──
     'get_day_plan':

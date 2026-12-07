@@ -1087,7 +1087,7 @@ function renderSheet() {
         ${n.schedule_rows ? n.schedule_rows.map(r => `<div>${escHtml(WEEKDAYS.filter(w => r.days.includes(w.nday))
           .map(w => w.name).join(', '))} · ${escHtml(r.from)}–${escHtml(r.to)}</div>`).join('')
           : `<div>${escHtml(n.schedule_label || 'no schedule')}</div>`}
-        ${v.sched ? schedFields(v) + '<div class="gd-hint">Saving writes a NEW schedule and points the gate at it; the old one is left untouched for everything else using it. Fewer days or a shorter window apply at once; anything easier waits 24h.</div>'
+        ${v.sched ? schedFields(v) + '<div class="gd-hint">Saving writes a NEW schedule and points the gate at it; the old one is left untouched for everything else using it. More days, an earlier deadline or a later opening apply at once; anything easier — fewer days, a later deadline, an earlier opening — waits 24h.</div>'
           : `<button type="button" class="gd-btn gd-small" id="gd-sched">${n.schedule_rows ? 'Change days and times' : 'Replace with a weekly schedule'}</button>`}
       </div>
 
@@ -1614,11 +1614,12 @@ function renderRules() {
   $('#gd-rules').innerHTML = sectionHead('How it works') + `<ol class="gd-rules">
     <li><b>Where a day's window comes from.</b> This day's change (a drag above) beats the schedule, which beats
       the weekly window, which beats the gate's default. The day view says which one set each window.</li>
-    <li><b>Easing waits 24h; tightening is immediate.</b> Anything that makes a gate easier — a later deadline, a
+    <li><b>Easing waits 24h; tightening is immediate.</b> Anything that makes a gate easier — a later deadline or an earlier opening, a
       wider radius, a lower stake, pausing, deleting, all-day, link instead of tag — lands 24h later and can be
       called off until then. A tightening applies at once and cancels the pending easing on that field.</li>
-    <li><b>Near the deadline, nothing moves.</b> Within 24h of a gate's close its day cannot be dragged or
-      called off. Putting a called-off day back is always allowed.</li>
+    <li><b>Near the deadline, only tighter.</b> Within 24h of a gate's close its day can only be tightened —
+      an earlier deadline or a later opening — and cannot be moved later, widened or called off. Putting a
+      called-off day back is always allowed.</li>
     <li><b>A judged day is frozen.</b> After a day settles the judge writes one row for it — met, missed, or did
       not run — stamped with the window it was judged against. Later settings never rewrite it. Only yesterday
       and today can move money; an older day found unjudged is judged "too old to charge".</li>

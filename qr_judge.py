@@ -827,17 +827,26 @@ def day_scan_bounds(node, ymd, window):
 def is_loosening(field, current, nxt, node=None):
     if field == 'source_uid':
         # A source has no fields to compare, so the question is asked of the
-        # OCCURRENCES: has the new schedule stopped covering a minute the old one
-        # covered? See schedule.demands_less — it catches weekly→monthly, a moved
-        # anchor and an added end date, none of which is a loosened field.
+        # WINDOWS the judge would read off each (source_window_for, the one
+        # reading), day by day over a fortnight: a day the old schedule ran
+        # and the new one drops, or a window not inside the old one, eases.
+        # That catches weekly→monthly, a moved anchor and an added end date,
+        # none of which is a loosened field. A day ADDED is a tightening.
         resolve, _ = storage.schedule_resolver()
-        old, new = resolve(current), resolve(nxt)
-        if not old or not new:
-            return bool(old) and not new      # losing the schedule entirely is looser
-        try:
-            return schedule.demands_less(old, new, resolve, date_cls.today())
-        except schedule.Cycle:
-            return True                       # cannot prove it is tighter
+        if not resolve(current):
+            return False                      # nothing in force to ease
+        if not resolve(nxt):
+            return True                       # losing the schedule entirely is looser
+        today = date_cls.today()
+        for i in range(EASING_HORIZON_DAYS):
+            ymd = (today + timedelta(days=i)).isoformat()
+            old = source_window_for({'source_uid': current}, ymd, resolve)
+            if not old:
+                continue
+            new = source_window_for({'source_uid': nxt}, ymd, resolve)
+            if not new or not window_within(new, old):
+                return True
+        return False
     if field == 'target_minutes':
         # LOWERING the daily target is loosening — it is the requirement
         # itself. Raising it is immediate: nothing about the delay exists to
@@ -859,12 +868,14 @@ def is_loosening(field, current, nxt, node=None):
         cur = int(current) if current not in (None, '') else default
         new = int(nxt) if nxt not in (None, '') else default
         return new < cur
-    if field == 'window_start':
-        return str(nxt) > str(current)          # a later start is less demanding
-    if field == 'window_end':
-        return str(nxt) < str(current)          # an earlier end is less demanding
-    if field == 'window_end_offset_days':
-        return (nxt or 0) < (current or 0)
+    if field in WINDOW_FIELDS:
+        # A WINDOW IS TIGHTER WHEN IT LIES INSIDE THE OLD ONE (window_within):
+        # an earlier deadline or a later opening. One field is read against
+        # the rest of the window as the node holds it; schedule_node_patch
+        # asks the whole window at once when a patch moves several.
+        base = dict(zip(WINDOW_FIELDS, node_window(node or {})))
+        return not window_within(node_window(dict(base, **{field: nxt})),
+                                 node_window(dict(base, **{field: current})))
     if field == 'geofence_radius_m':
         return (nxt or 0) > (current or 0)      # a wider fence is easier to satisfy
     if field == 'days_of_week':
@@ -889,11 +900,7 @@ def is_loosening(field, current, nxt, node=None):
         for d in range(7):
             c = dict(base, **(cur.get(str(d)) or {}))
             n = dict(base, **(new.get(str(d)) or {}))
-            if (is_loosening('window_start', c['window_start'], n['window_start'])
-                    or is_loosening('window_end', c['window_end'], n['window_end'])
-                    or is_loosening('window_end_offset_days',
-                                    c.get('window_end_offset_days') or 0,
-                                    n.get('window_end_offset_days') or 0)):
+            if not window_within(node_window(n), node_window(c)):
                 return True
         return False
     if field == 'all_day':
@@ -964,17 +971,45 @@ def override_locked(node, ymd, now=None):
 # instruction: "allow me to tighten gates but not loosen them within 24
 # hours"). The lock exists to stop a day being made EASIER as it comes due;
 # it refused every change, so moving tonight's deadline earlier was refused
-# exactly like moving it later. A window is a tightening when it lies inside
-# the one in force — no scan it accepts was refused before. A translation
-# accepts scans the old window did not, so it is not one, whichever way it
-# goes. `window` is (start HH:MM, end HH:MM, end offset days).
+# exactly like moving it later. `window` is (start HH:MM, end HH:MM, end
+# offset days).
 def window_tightens(node, ymd, window):
-    def span(w):
-        s = _hhmm_min(w[0])
-        return s, _hhmm_min(w[1]) + (w[2] or 0) * 1440
-    ns, ne = span(window)
-    cs, ce = span(resolve_window(node, ymd))
+    return window_within(window, resolve_window(node, ymd))
+
+
+# ONE ANSWER TO "IS THIS WINDOW TIGHTER" (2026-12-07, Quentin's instruction:
+# "I can move deadlines down but not up" — consistently). A scan counts only
+# inside the window (day_scan_bounds), so a window is a tightening exactly
+# when it lies inside the one it replaces: an earlier deadline or a later
+# opening, and no scan it accepts was refused before. A later deadline, an
+# earlier opening and a translation either way accept scans the old one
+# refused, so they ease. Asked by the day lock (window_tightens), by every
+# standing window field (is_loosening, weekly_windows) and by a schedule
+# change (source_uid) — the standing half used to read it the other way
+# round, as covered minutes, so a later deadline applied at once and an
+# earlier one waited 24h. Windows are (start, end, offset days), in minutes.
+WINDOW_FIELDS = ('window_start', 'window_end', 'window_end_offset_days')
+EASING_HORIZON_DAYS = 14      # enough to see a fortnightly rule's phase
+
+
+def node_window(row):
+    if isinstance(row, (tuple, list)):
+        return tuple(row)
+    return (row.get('window_start'), row.get('window_end'),
+            row.get('window_end_offset_days') or 0)
+
+
+def window_within(window, outer):
+    try:
+        ns, ne = _window_span(window)
+        cs, ce = _window_span(outer)
+    except (TypeError, ValueError, AttributeError):
+        return False                          # unreadable is not proven tighter
     return cs <= ns <= ne <= ce
+
+
+def _window_span(w):
+    return _hhmm_min(w[0]), _hhmm_min(w[1]) + int(w[2] or 0) * 1440
 
 
 # The only fields a change to cannot make the gate easier to satisfy. Anything
@@ -1005,11 +1040,20 @@ def schedule_node_patch(node, fields, effective_from=None, now=None):
         want = datetime.combine(date_cls.fromisoformat(effective_from),
                                 datetime.min.time())
     immediate, pending = {}, {}
+    # A patch moving several edges of the window is ONE window, asked once:
+    # field by field, 22:00–01:00+1d → 22:00–23:30 reads as a later end
+    # clock beside a shorter offset, and neither half alone is a window.
+    moved = {f: v for f, v in fields.items() if f in WINDOW_FIELDS}
+    window_eases = moved and not window_within(
+        node_window(dict(zip(WINDOW_FIELDS, node_window(node)), **moved)), node_window(node))
     for field, value in fields.items():
         if field not in storage.QR_NODE_FIELDS:
             continue
-        eases = (field not in QR_IMMEDIATE_FIELDS
-                 and is_loosening(field, node.get(field), value, node))
+        if field in WINDOW_FIELDS:
+            eases = window_eases
+        else:
+            eases = (field not in QR_IMMEDIATE_FIELDS
+                     and is_loosening(field, node.get(field), value, node))
         at = now + timedelta(hours=LOOSEN_DELAY_H) if eases else now
         if want and want > at:
             at = want

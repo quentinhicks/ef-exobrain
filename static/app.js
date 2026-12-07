@@ -11765,17 +11765,26 @@ function initGateDrag(handle, g, dateStr, geo, place) {
     const startY = e.clientY;
     const bodyPx = geo.px();
     const span = geo.end - geo.start;
-    const lo = Math.max(-s0, -720), hi = Math.min(2 * DAY_MIN - 5 - e0, 720);
+    // INSIDE THE 24h LOCK THE MARK IS ONLY A DEADLINE (2026-12-07, Quentin's
+    // instruction: move deadlines earlier, never later). Translating the
+    // window would open it earlier too, which the lock refuses
+    // (qr_judge.window_within), so a locked mark moves the deadline alone,
+    // only upward, and never above its opening. `window_locked` is served.
+    const locked = !!g.window_locked;
+    const lo = locked ? Math.min(0, s0 + 5 - e0) : Math.max(-s0, -720);
+    const hi = locked ? 0 : Math.min(2 * DAY_MIN - 5 - e0, 720);
     const slop = touch ? 0 : 5;
     const title = handle.title;
-    let moved = false, delta = 0;
+    let moved = false, delta = 0, wantedLater = false;
     if (touch) handle.dataset.lpDragged = '1';
     return {
       move(clientY) {
         if (!moved && Math.abs(clientY - startY) < slop) return;
         moved = true;
         handle.dataset.lpDragged = '1';
-        delta = Math.min(hi, Math.max(lo, Math.round(((clientY - startY) / bodyPx) * span / 5) * 5));
+        const raw = Math.round(((clientY - startY) / bodyPx) * span / 5) * 5;
+        wantedLater = locked && raw > 0;
+        delta = Math.min(hi, Math.max(lo, raw));
         const at = e0 + delta;
         place(at);
         handle.title = `${g.label} → ${hhmmToAmPm(clockHHMM(at))}${at >= DAY_MIN ? ' +1d' : ''}`;
@@ -11793,13 +11802,18 @@ function initGateDrag(handle, g, dateStr, geo, place) {
           }
           return;
         }
-        if (!delta) { geo.repaint(); return; }
+        if (!delta) {
+          // A refusal must be visible: the mark simply not following reads as a dead drag.
+          if (wantedLater) toast('Within 24h of its deadline a gate can only be moved earlier.');
+          geo.repaint();
+          return;
+        }
         // A called-off day's row is restored, never DELETEd: that would put it back on.
         const prev = g.override || null;
         // The opening stays on its own date: a night gate's mark dragged past
         // the point where translating would carry its opening over midnight
         // stretches from 23:55 instead (the server refuses a window over a day).
-        const ns = Math.min(s0 + delta, DAY_MIN - 5), ne = e0 + delta;
+        const ns = locked ? s0 : Math.min(s0 + delta, DAY_MIN - 5), ne = e0 + delta;
         const res = await apiSend(`/api/accountability/nodes/${g.node_id}/overrides`, 'POST', {
           date: dateStr, window_start: clockHHMM(ns), window_end: clockHHMM(ne),
           window_end_offset_days: ne >= DAY_MIN ? 1 : 0,
