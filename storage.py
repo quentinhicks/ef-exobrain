@@ -2699,7 +2699,10 @@ def get_map_items():
     # MAP is the whole inventory in one tree: every triaged item, regardless of
     # whether it is available today. Untriaged rows (status NULL) are still "in"
     # and belong to the inbox, not here. Rows go out flat; the client builds the
-    # tree from project_id, same as the NOW list does.
+    # tree from project_id, same as the NOW list does. A to-do a list or a
+    # GROUPING carries is that thing's, never Projects' (2026-12-07, Quentin's
+    # report: a plan block's to-dos, moved to groupings, landed on Projects
+    # once they left the to-do list).
     conn = get_conn()
     rows = conn.execute(
         f'''SELECT i.*, a.name AS area_name, {FILED_DOMAIN_SQL} AS filed_domain_id,
@@ -2708,6 +2711,7 @@ def get_map_items():
            LEFT JOIN area a ON a.id = i.area_id
            LEFT JOIN domain d ON d.id = {FILED_DOMAIN_SQL}
            WHERE i.status IN ('active', 'waiting', 'on_hold') AND NOT {_IN_A_LIST}
+                 AND NOT {_IN_A_GROUPING}
            ORDER BY d.name, a.name, i.id'''
     ).fetchall()
     out = _apply_inherited(conn, [dict(r) for r in rows])

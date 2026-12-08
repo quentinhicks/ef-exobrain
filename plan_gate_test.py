@@ -485,6 +485,8 @@ check('...and the commitment the 09:50 look made is SEALED, not escaped',
 check('...its gate still on the day, still asking for a photo',
       view(600, D9)['state'] == 'open' and view(600, D9)['can_prove'], view(600, D9))
 check("the grouping's to-do is off the to-do list", tid not in active(), tid)
+check("...and off Projects (the map read), where nothing else would hide it",
+      tid not in [i['id'] for i in client.get('/api/map').get_json()], tid)
 r = client.post(f"/api/groups/{g['id']}/place", json={'date': D9, 'start_min': 600})
 check('the undo puts the gate line back where its row stands',
       r.status_code == 200 and '!10-11' in storage.get_day_plan(D9)['body'] and tid in active(),
