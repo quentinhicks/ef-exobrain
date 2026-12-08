@@ -1252,6 +1252,14 @@ def post_inbox():
     return jsonify(item), 201
 
 
+@app.route('/api/inbox/<int:id>')
+def get_inbox_item_route(id):
+    item = storage.get_inbox_item(id)
+    if not item:
+        return jsonify({'error': 'not found'}), 404
+    return jsonify(item)
+
+
 @app.route('/api/inbox/<int:id>', methods=['DELETE'])
 def delete_inbox(id):
     err = _finish_item(id)

@@ -2551,11 +2551,12 @@ function wkCardSelect(id) {
   wkCardRows().forEach(r => r.classList.toggle('eg-row-sel', r.dataset.id === String(id)));
 }
 
-// The item behind a card's row: the to-do items the app already holds (a
-// card's tasks are active items, plan lines' included), else read fresh.
+// The item behind a card's row: the to-do items the app already holds, else
+// the item itself, read by id — a grouping's to-dos and a later day's plan
+// to-dos are off the to-do list, and still to-dos (2026-12-07).
 function wkCardItem(id) {
   return engageView.allItems.find(i => i.id === id)
-    || apiGet('/api/inbox/active', null).then(all => (Array.isArray(all) ? all.find(i => i.id === id) : null));
+    || apiGet(`/api/inbox/${id}`, null).then(it => (it && it.id ? it : null));
 }
 
 document.addEventListener('keydown', e => {

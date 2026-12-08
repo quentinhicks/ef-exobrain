@@ -2719,6 +2719,21 @@ def get_map_items():
     return out
 
 
+# ONE ITEM BY ID, whichever list or lens it is on or off (2026-12-07,
+# Quentin's report: a grouping's to-do said "That to-do is gone" — the card
+# looked only among the to-do list's rows, which a grouping's leave). The
+# same shape the lenses serve, inherited fields included.
+def get_inbox_item(id):
+    conn = get_conn()
+    row = conn.execute(
+        f'''SELECT i.*, a.name AS area_name, {FILED_DOMAIN_SQL} AS filed_domain_id
+           FROM inbox_item i LEFT JOIN area a ON a.id = i.area_id
+           WHERE i.id = ?''', (id,)).fetchone()
+    out = _apply_inherited(conn, [dict(row)])[0] if row else None
+    conn.close()
+    return out
+
+
 def get_deferred_items():
     # Everything parked on a FUTURE date, so the day view can show what is
     # scheduled to come back on the day you are looking at. Fetched once with
