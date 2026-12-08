@@ -487,9 +487,9 @@ r = client.put(f'/api/day-plan/{d}', json={'body': two}).get_json()
 check('a PUT without `nest` (an undo) stores the text exactly', r['body'] == two, r['body'])
 storage.set_day_plan(d, '')
 
-# A PHOTO GATE GOES TO GROUPINGS BEFORE ITS WINDOW (2026-12-03, Quentin's
-# instruction), stays a gate there, and goes back as one; inside the window
-# the plan's lock refuses it.
+# A PHOTO GATE GOES TO GROUPINGS (2026-12-03, Quentin's instruction; past
+# and open ones too since 2026-12-04), stays a gate there, and goes back as
+# one. What the judge does with an opened one is plan_gate_test's.
 far = '2031-06-05'
 storage.set_day_plan(far, '9-10. COS333: A4\n!11-12. Photo of Q1')
 r = client.post('/api/plan-blocks/float', json={'date': far, 'line': 2})
@@ -507,7 +507,9 @@ m = now.hour * 60 + now.minute
 if 30 <= m < 1380:
     storage.set_day_plan(today, f'!{day_plan.clock(m - 20)}-{day_plan.clock(m + 30)}. Photo now')
     r = client.post('/api/plan-blocks/float', json={'date': today, 'line': 1})
-    check('inside its window a gate stays in its plan', r.status_code == 409, r.get_json())
+    check('inside its window a gate moves to groupings too', r.status_code == 200
+          and storage.get_day_plan(today)['body'] == '', r.get_json())
+    client.delete(f"/api/groups/{r.get_json()['id']}")
 
 # A PLAN'S NIGHT IS ITS OWN (2026-12-03, Quentin's instruction): lines read
 # on past midnight, start there too, and `24` is midnight.

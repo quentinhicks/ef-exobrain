@@ -345,9 +345,15 @@ def _gate_task(g, parent, done=False):
 # changes how a locked line's times read, which moves that gate and is refused.
 # A task under it may be crossed out (done) and its id written in; neither
 # changes the gate, whose requirements its ledger row froze at the opening.
-def locked_change(old, new, now_min):
+# `free` names the (start, end) gates this write may take out or put back
+# whole: a gate moved to groupings, and that move's undo (2026-12-04,
+# Quentin's instruction: any block, past ones too). Its ledger row is what is
+# judged and drawn, so the line leaving changes neither.
+def locked_change(old, new, now_min, free=()):
     before, after = gate_lines(old, done=True), gate_lines(new, done=True)
     for key in sorted(set(before) | set(after)):
+        if key in free and (key not in before or key not in after):
+            continue
         if key[0] <= now_min and before.get(key) != after.get(key):
             return (before.get(key) or after.get(key))['title']
     return None
@@ -567,9 +573,9 @@ def template(text):
 def remove_block(text, it):
     if it['kids']:
         return None, 'It holds blocks of its own: take those out of the plan first.'
-    # A photo gate comes out too (2026-12-03, Quentin's instruction): until
-    # its window opens. The plan's lock (qr_judge.plan_lock_refusal, asked
-    # by every write of the text) refuses it from then on.
+    # A photo gate comes out too (2026-12-03, Quentin's instruction), after
+    # its window opens as well (2026-12-04): the door that floats it frees
+    # it from the plan's lock (locked_change's `free`); its ledger row stays.
     lines = (text or '').split('\n')
     gone = {it['line'] - 1} | {t['line'] - 1 for t in it['tasks']}
     old = [r for r in _readings(text) if not r[3] and r[0] - 1 not in gone]

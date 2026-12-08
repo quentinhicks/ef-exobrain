@@ -1345,6 +1345,8 @@ def patch_inbox(id):
         kwargs['sent_from'] = data['sent_from']
     if 'list_id' in data:
         kwargs['list_id'] = data['list_id']
+    if 'group_id' in data and data['group_id'] is None:
+        kwargs['group_id'] = None
     if data.get('kind') in ('item', 'project'):
         kwargs['kind'] = data['kind']
     try:
@@ -2185,10 +2187,15 @@ def group_place(id):
     text, line, err = storage.group_plan_text(id, ymd, data['start_min'])
     if err:
         return jsonify({'error': err}), 409
-    plan = _write_day_plan(ymd, text, base)
+    # A gate put back where its ledger row already stands (the undo of moving
+    # it to groupings) is restored, not added: the lock lets that one through.
+    g = storage.get_group(id)
+    key = (data['start_min'], data['start_min'] + g['dur_min'])
+    free = {key} if g.get('gate') and any((r['start_min'], r['end_min']) == key
+                                          for r in storage.plan_gates_on(ymd)) else ()
+    plan = _write_day_plan(ymd, text, base, free=free)
     if plan.get('refused'):
         return jsonify({'error': plan['refused']}), 409
-    g = storage.get_group(id)
     storage.delete_group(id)
     return jsonify({'date': ymd, 'line': line, 'start_min': data['start_min'], 'label': g['label']})
 
@@ -2206,7 +2213,10 @@ def plan_block_float():
                                                  label=data.get('label'))
     if err:
         return jsonify({'error': err}), 409
-    plan = _write_day_plan(ymd, text, base)
+    # ANY BLOCK, PAST ONES TOO (2026-12-04, Quentin's instruction): a gate
+    # whose window has opened comes out whole; its ledger row stays judged.
+    free = {(fields['start'], fields['end'])} if fields['gate'] else ()
+    plan = _write_day_plan(ymd, text, base, free=free)
     if plan.get('refused'):
         return jsonify({'error': plan['refused']}), 409
     g = storage.create_group(fields['label'], fields['dur_min'], tasks=fields['tasks'], gate=fields['gate'])
@@ -2258,9 +2268,10 @@ def day_plan_route(ymd):
 # elsewhere under an open gate is not read as this save changing the gate.
 # A crossed-out task is finished through the one door; one that could not be
 # (a sheet that refused its tick) stays, and the next save asks again.
-def _write_day_plan(ymd, body, base, nest=False):
+def _write_day_plan(ymd, body, base, nest=False, free=()):
     plan = storage.set_day_plan(ymd, body, base, nest=nest,
-                                guard=lambda old, new: qr_judge.plan_lock_refusal(ymd, new, old=old))
+                                guard=lambda old, new: qr_judge.plan_lock_refusal(ymd, new, old=old,
+                                                                                  free=free))
     if plan.get('refused'):
         return plan
     failed = [i for i in plan.pop('complete') if _finish_item(i)]

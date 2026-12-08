@@ -4478,10 +4478,10 @@ async function undoableGroupPlace(id, date, minute) {
 }
 
 // ANY PLAN BLOCK TAKEN OFF ITS DAY becomes a grouping (its line and its `*`
-// lines leave the plan). A block holding blocks is refused in words, and so
-// is a photo gate whose window has opened (the plan's lock); before that a
-// gate goes too, and stays a gate in groupings. The undo puts the grouping
-// back down where the block was.
+// lines leave the plan). A block holding blocks is refused in words. A photo
+// gate goes too, past or future, and stays a gate in groupings; one whose
+// window has opened is still judged on its day from its sealed row. The undo
+// puts the grouping back down where the block was.
 async function undoablePlanFloat(date, line) {
   const res = await groupWrite('moved a plan block to groupings',
     () => apiSend('/api/plan-blocks/float', 'POST', { date, line }),
@@ -4531,7 +4531,8 @@ function calGroupsOver(ev, done) {
   return over;
 }
 
-// A to-do added to a grouping is an ordinary active to-do, carried by it —
+// A to-do added to a grouping is an active to-do the grouping carries — off
+// the to-do list while it does (storage._IN_A_GROUPING), as a list's are —
 // from its own add row or from its card.
 async function groupAddTask(g, content) {
   const res = await apiSend('/api/inbox', 'POST', { content, status: 'active' }).catch(() => null);
@@ -17287,7 +17288,7 @@ async function fileClarify(bucket, refTarget) {
       // item itself goes into the list — its notes, tags and due with it —
       // off the to-do list and Projects (the server takes it out of any
       // project). The undo is the snapshot, like every other filing.
-      const res = await patch({ ...own, status: 'active', list_id: refTarget.id,
+      const res = await patch({ ...own, status: 'active', list_id: refTarget.id, group_id: null,
                                 defer_until: null, sent_from: null });
       if (!res.ok) { toast((await res.json().catch(() => ({}))).error || 'Could not file it'); return; }
       clarifyView.refLists = await apiGet('/api/ref', clarifyView.refLists);
@@ -17300,9 +17301,9 @@ async function fileClarify(bucket, refTarget) {
     } else if (bucket === 'someday') {
       // No due input on this exit, but the prefilled value rides along so
       // parking a deadlined item never silently drops its deadline.
-      await patch({ ...own, status: 'on_hold', ...filing, list_id: null });
+      await patch({ ...own, status: 'on_hold', ...filing, list_id: null, group_id: null });
     } else if (bucket === 'delegate') {
-      await patch({ ...own, status: 'waiting', ...filing, list_id: null,
+      await patch({ ...own, status: 'waiting', ...filing, list_id: null, group_id: null,
                     waiting_on: clarifyView.who.trim(),
                     chase_on: clarifyView.chase || null });
     } else {
@@ -17311,9 +17312,11 @@ async function fileClarify(bucket, refTarget) {
       // or project, still in someday / maybe. Every other flow is a decision
       // to act, and makes it active.
       const keepParked = clarifyView.flow === 'project' && item.status === 'on_hold';
-      // Every flow but List takes a to-do OUT of the list it was in.
+      // Every flow but List takes a to-do OUT of the list it was in, and
+      // OUT of its grouping (off the to-do list while in one, _IN_A_GROUPING);
+      // the Calendar flow with a grouping picked puts it in below.
       const body = { ...own, status: keepParked ? 'on_hold' : 'active', ...filing,
-                     defer_until: clarifyView.showDate || null, list_id: null };
+                     defer_until: clarifyView.showDate || null, list_id: null, group_id: null };
       // ◐ is a glance state, not a predicate: nothing gates on started_at, it
       // just floats the row to the top of the pool and accents it.
       if (startNow) body.started_at = new Date().toISOString();

@@ -455,6 +455,61 @@ at('14:10', D8)
 check('a line nobody saw coming asks nothing', gate(840, D8)['sealed_at'] is None and owed() == [],
       (gate(840, D8)['sealed_at'], owed()))
 
+# ── 8. ANY BLOCK GOES TO GROUPINGS, PAST ONES TOO (2026-12-04, Quentin's
+# instruction), and a grouping's to-dos are off the to-do list. Taking an
+# opened gate's line out changes nothing judged: its row is sealed by the
+# look before, whatever the text says now. ──
+D9 = '2031-04-15'
+# What the to-do list may hold (_AVAILABLE, the one predicate) on a day of
+# the test's own year: a plan's to-do is deferred to its day.
+def active():
+    conn = storage.get_conn()
+    ids = {r[0] for r in conn.execute(f'SELECT i.id FROM inbox_item i WHERE {storage._AVAILABLE}',
+                                      ('2031-12-31',))}
+    conn.close()
+    return ids
+at('09:50', D9)
+r = put('8-9 Reading' + chr(10) + '!10-11 Essay draft' + chr(10) + '* outline the essay', D9)
+check('a gate with a to-do under it saves', r.status_code == 200, r.get_json())
+body = storage.get_day_plan(D9)['body']
+tid = int(body.split('[')[-1].rstrip(']'), 16) if '[' in body else None
+check('its to-do is an item, on the to-do list', tid in active(), (body, tid))
+at('10:02', D9)                       # opened; no look since 09:50 has sealed it
+r = client.post('/api/plan-blocks/float', json={'date': D9, 'line': 2})
+g = r.get_json()
+check('an open gate moves to groupings, still a gate, its to-do with it',
+      r.status_code == 200 and g['gate'] == 1 and [t['id'] for t in g['tasks']] == [tid]
+      and storage.get_day_plan(D9)['body'] == '8-9 Reading', (r.status_code, g))
+check('...and the commitment the 09:50 look made is SEALED, not escaped',
+      gate(600, D9)['sealed_at'] is not None and gate(600, D9)['staked_cents'] == 500, gate(600, D9))
+check('...its gate still on the day, still asking for a photo',
+      view(600, D9)['state'] == 'open' and view(600, D9)['can_prove'], view(600, D9))
+check("the grouping's to-do is off the to-do list", tid not in active(), tid)
+r = client.post(f"/api/groups/{g['id']}/place", json={'date': D9, 'start_min': 600})
+check('the undo puts the gate line back where its row stands',
+      r.status_code == 200 and '!10-11' in storage.get_day_plan(D9)['body'] and tid in active(),
+      (r.status_code, r.get_json(), storage.get_day_plan(D9)['body']))
+g = client.post('/api/plan-blocks/float', json={'date': D9, 'line': 2}).get_json()
+r = client.post(f"/api/groups/{g['id']}/place", json={'date': D9, 'start_min': 540})
+check('but put down at another time already open it is a NEW gate, refused',
+      r.status_code == 409, r.get_json())
+at('09:00', '2031-04-16')
+r = client.post('/api/plan-blocks/float', json={'date': D9, 'line': 1})
+check("a past day's plain block moves to groupings", r.status_code == 200
+      and storage.get_day_plan(D9)['body'] == '', (r.status_code, r.get_json()))
+snap = client.get(f'/api/inbox/{tid}/snapshot').get_json()
+r = client.patch(f'/api/inbox/{tid}', json={'status': 'active', 'list_id': None, 'group_id': None})
+check('a clarify exit takes the to-do out of its grouping, back on the to-do list',
+      r.status_code == 200 and tid in active() and tid not in
+      [t['id'] for t in storage.get_group(g['id'])['tasks']], r.get_json())
+client.post('/api/inbox/restore', json=snap)
+check("the exit's undo puts it back in the grouping, off the list again",
+      tid not in active() and tid in [t['id'] for t in storage.get_group(g['id'])['tasks']])
+walk('12:00', '2031-04-16')
+check('the floated gate was judged on its own day, from its row: missed, charged once',
+      gate(600, D9)['charge_status'] == 'succeeded' and gate(600, D9)['failure_reason'] == 'absent',
+      gate(600, D9))
+
 check('the assistant is not the judge',
       client.post('/api/plan-gates/judge', json={'claude': True},
                   headers={'X-QPA-Actor': 'assistant'}).status_code == 403)

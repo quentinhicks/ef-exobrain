@@ -1304,7 +1304,9 @@ def _bill(staked_cents, default, through_date, reserve, settle, note, sender, no
 #                    after, only if a look within COMMIT_LEAD_MIN saw it
 #                    coming. No sealed row, no money, ever.
 #   THE LOCK         the line cannot be touched once its window opens
-#                    (day_plan.locked_change, refused at the plan's PUT).
+#                    (day_plan.locked_change, refused at the plan's PUT) —
+#                    except moved whole to groupings and back, which leaves
+#                    the sealed row, the one thing judged, as it was.
 #   ONE VERDICT      plan_gate_state is the one answer to where a gate
 #                    stands, read by the settle below, the served view and the
 #                    desktop's notifications alike.
@@ -1338,19 +1340,21 @@ def plan_commit(ymd, now=None, settings=None):
     lines = day_plan.gate_lines(storage.get_day_plan(ymd)['body'])
     stamp = now.isoformat(timespec='seconds')
     for key, g in lines.items():
-        opens = _plan_dt(ymd, key[0])
-        r = rows.get(key)
-        if now < opens:
+        if now < _plan_dt(ymd, key[0]):
             storage.plan_gate_put(ymd, key[0], key[1], g['title'], g['task'], stake, stamp)
-        elif r and not r['sealed_at'] and r['charge_status'] is None and r['checked_at'] \
+    # Sealed from the ROWS, never the text: a line taken out after its window
+    # opened (moved to groupings) was still committed by the look before.
+    for key, r in rows.items():
+        opens = _plan_dt(ymd, key[0])
+        if now < opens:
+            if key not in lines:
+                storage.plan_gate_drop(r['id'])
+        elif not r['sealed_at'] and r['charge_status'] is None and r['checked_at'] \
                 and datetime.fromisoformat(r['checked_at']) >= opens - timedelta(minutes=COMMIT_LEAD_MIN):
             storage.plan_gate_seal(r['id'], stamp, r['staked_cents'] if settings['live'] else None)
-    for key, r in rows.items():
-        if key not in lines and now < _plan_dt(ymd, key[0]):
-            storage.plan_gate_drop(r['id'])
 
 
-def plan_lock_refusal(ymd, body, now=None, old=None):
+def plan_lock_refusal(ymd, body, now=None, old=None, free=()):
     """Why this save of a day's plan is refused, or None (THE LOCK).
 
     `old` is the text it replaces (default: the stored plan). The plan route
@@ -1359,7 +1363,7 @@ def plan_lock_refusal(ymd, body, now=None, old=None):
     now = now or datetime.now()
     now_min = int((now - _local_dt(ymd, '00:00')).total_seconds() // 60)
     old = storage.get_day_plan(ymd)['body'] if old is None else old
-    title = day_plan.locked_change(old, body, now_min)
+    title = day_plan.locked_change(old, body, now_min, free)
     if title is None:
         return None
     return ('"%s" is a gate whose window has opened, so it can no longer be added, '

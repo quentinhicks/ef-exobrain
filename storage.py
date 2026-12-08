@@ -2522,12 +2522,19 @@ def get_inbox_items():
 # and by get_ref_lists for the other side. A list_id naming no list is in
 # none, the dangling-after_id idiom: the row comes back rather than vanishing.
 _IN_A_LIST = 'EXISTS (SELECT 1 FROM ref_list rl WHERE rl.id = i.list_id)'
+# A GROUPING'S TO-DOS ARE OFF THE TO-DO LIST (2026-12-04, Quentin's
+# instruction): the grouping carries them, as a list does its own, so a task
+# left on a past day and moved into one stops coming back to the pool. Every
+# clarify exit but "into a grouping" takes it out (update_inbox_item's
+# group_id), so no flow leaves a row on neither.
+_IN_A_GROUPING = ('EXISTS (SELECT 1 FROM block_group_task gt JOIN block_group bg '
+                  'ON bg.id = gt.group_id WHERE gt.item_id = i.id)')
 
 _AVAILABLE = f"""i.status = 'active'
              AND (i.defer_until IS NULL OR i.defer_until <= ?)
              AND (i.after_id IS NULL
                   OR NOT EXISTS (SELECT 1 FROM inbox_item p WHERE p.id = i.after_id))
-             AND NOT {_IN_A_LIST}"""
+             AND NOT {_IN_A_LIST} AND NOT {_IN_A_GROUPING}"""
 
 
 # DEFERRED is the same kind of shared predicate, and for the same reason: the
@@ -2540,7 +2547,7 @@ _AVAILABLE = f"""i.status = 'active'
 # `i` and bind today where the ? sits.
 _DEFERRED = f"""i.kind = 'item' AND i.status = 'active'
              AND i.defer_until IS NOT NULL AND i.defer_until > ?
-             AND NOT {_IN_A_LIST}"""
+             AND NOT {_IN_A_LIST} AND NOT {_IN_A_GROUPING}"""
 
 
 # A PROJECT'S DEADLINE BINDS EVERYTHING UNDER IT. If the outcome is due today
@@ -3014,8 +3021,12 @@ def get_inbox_snapshot(id):
     # re-point them back at it.
     chain = [r['id'] for r in conn.execute(
         'SELECT id FROM inbox_item WHERE after_id = ?', (id,)).fetchall()]
+    # The groupings carrying it: a clarify exit takes it out of them.
+    groups = [dict(r) for r in conn.execute(
+        'SELECT group_id, position FROM block_group_task WHERE item_id = ?', (id,)).fetchall()]
     conn.close()
-    return {'row': dict(row), 'children': kids, 'placements': places, 'chain': chain}
+    return {'row': dict(row), 'children': kids, 'placements': places, 'chain': chain,
+            'groups': groups}
 
 
 def restore_inbox_item(snap):
@@ -3040,6 +3051,14 @@ def restore_inbox_item(snap):
                      (p['date'], row['id'], p['minute'], p.get('anchor')))
     for cid in snap.get('chain') or []:
         conn.execute('UPDATE inbox_item SET after_id = ? WHERE id = ?', (row['id'], cid))
+    # Verbatim here too, where the snapshot says (one taken before groupings
+    # were in it leaves them alone): a grouping still standing gets it back.
+    if 'groups' in snap:
+        conn.execute('DELETE FROM block_group_task WHERE item_id = ?', (row['id'],))
+        for g in snap['groups'] or []:
+            conn.execute('INSERT OR IGNORE INTO block_group_task (group_id, item_id, position) '
+                         'SELECT id, ?, ? FROM block_group WHERE id = ?',
+                         (row['id'], g.get('position') or 0, g['group_id']))
     _plan_edit_lines(conn, row['id'], day_plan.unstrike_line)
     conn.commit()
     out = conn.execute('SELECT * FROM inbox_item WHERE id = ?', (row['id'],)).fetchone()
@@ -4248,7 +4267,14 @@ def update_inbox_item(id, content=_UNSET, status=_UNSET, area_id=_UNSET, defer_u
                       project_id=_UNSET, tags=_UNSET, waiting_on=_UNSET, chase_on=_UNSET,
                       notes=_UNSET, pushed=_UNSET, started_at=_UNSET, deadline=_UNSET,
                       after_id=_UNSET, domain_id=_UNSET, on_projects=_UNSET, kind=_UNSET,
-                      entered_at=_UNSET, sent_from=_UNSET, list_id=_UNSET):
+                      entered_at=_UNSET, sent_from=_UNSET, list_id=_UNSET, group_id=_UNSET):
+    # OUT OF ITS GROUPING (_IN_A_GROUPING): group_id None is the only value;
+    # into one is POST /api/groups/<id>/tasks.
+    if group_id is None:
+        conn = get_conn()
+        conn.execute('DELETE FROM block_group_task WHERE item_id = ?', (id,))
+        conn.commit()
+        conn.close()
     # IN A LIST OR NOT: a to-do in a list is in no project and not sent to
     # Projects, and filing it under a project or onto Projects takes it out of
     # the list — one place, so no door can leave a row in two. A list_id
@@ -5654,7 +5680,7 @@ def plan_block_group(ymd, line=None, start=None, label=None):
         return None, None, err
     tasks = [t['id'] for t in it['tasks'] if t['id'] and not t['struck']]
     return text, {'label': day_plan.full_label(it), 'dur_min': max(15, it['end'] - it['start']),
-                  'tasks': tasks, 'start': it['start'], 'gate': it['gate']}, None
+                  'tasks': tasks, 'start': it['start'], 'end': it['end'], 'gate': it['gate']}, None
 
 
 # A grouping placed before 2026-11-28 was a day_block (group_id); placing
