@@ -146,6 +146,11 @@ READS = {
         'tab could do — file tonight\'s minutes under a day already judged — '
         'is refused at the door.',
     'qr_weekly_spent_cents': 'the judge\'s own rows — the cap.',
+    'gate_miss_streak':
+        'the judge\'s own verdict rows (qr_charge_log, plan_gate — written only '
+        'by qr_reserve_judgment / plan_gate_reserve from a settle), counted from '
+        'setting.gate_streak_since, stamped once by init_db and REFUSED by PATCH '
+        '/api/settings. Read only where a day is committed, so the price is sealed.',
     'qr_apply_due_pending_changes': 'lands easings that already waited 24h.',
     'qr_ensure_charge_columns': 'schema, not data.',
     'get_settings': 'config: the four charging locks and the timezone.',

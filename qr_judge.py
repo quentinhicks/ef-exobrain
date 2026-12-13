@@ -371,7 +371,7 @@ def _commit(node, ymd, now, settings):
     if now < opens:
         if runs:
             terms = json.dumps({k: node.get(k) for k in COMMIT_TERMS})
-            stake = node_charge_cents(node, settings) if settings['live'] else None
+            stake = stake_cents(settings) if settings['live'] else None
             storage.qr_put_commitment(node['id'], ymd, window, terms, stake,
                                       now.isoformat(timespec='seconds'))
         else:
@@ -1152,17 +1152,21 @@ def charge_settings():
         # a failure costs; Beeminder is billed stake minus this, so the fee
         # never silently raises the price of failing above what was set.
         'fee_cents': int(st.get('gate_card_fee_cents') or 0),
+        'streak': storage.gate_miss_streak(),
         'token': token,
         'user': user,
     }
 
 
-def node_charge_cents(node, settings):
-    # NULL on the node means "use the default", never "free" — a gate with no
-    # explicit stake still costs the default, or setting one to 0 by accident
-    # would silently disarm it.
-    v = node.get('charge_cents')
-    return int(v) if v not in (None, '') else int(settings['default_cents'])
+# THE PRICE OF A MISS (2026-12-13, Quentin's instruction): every gate missed in
+# a row adds one more stake to the next, and any gate met resets it — so the
+# first miss costs the stake, the second twice it, the third three times.
+# ONE price for every gate and photo gate; a gate's own charge_cents is
+# dormant. Asked only where a day is COMMITTED (_commit, plan_commit), so the
+# price is the streak as it stood when the window opened and is sealed with
+# it: a miss judged after that raises the next window, never this one.
+def stake_cents(settings):
+    return int(settings['default_cents']) * (int(settings['streak']) + 1)
 
 
 def beeminder_charge(settings, amount_cents, note, sender=None):
@@ -1249,23 +1253,22 @@ def charge_for_failure(node, ymd, reason, staked_cents, sender=None, window=None
     """
     storage.qr_ensure_charge_columns()
     return _bill(
-        staked_cents, node_charge_cents, ymd,
+        staked_cents, ymd,
         lambda status, amount: storage.qr_reserve_judgment(
             node['id'], ymd, reason, status, amount,
             window=window, credit_pct=0, hours=hours),
         lambda final, charge_id, amount: storage.qr_settle_charge(
             node['id'], ymd, final, charge_id, amount),
-        '%s: %s on %s' % (node['label'], reason, ymd), sender, node)
+        '%s: %s on %s' % (node['label'], reason, ymd), sender)
 
 
 # THE ONE MONEY PATH, for a gate's day and a photo gate alike: price, cap,
 # reserve, bill, settle. `reserve(status, amount)` writes the judgment and
 # returns whether THIS call won it; `settle(final, charge_id, amount)` records
-# what Beeminder said. `default(node, settings)` prices an unstaked failure for
-# the record.
-def _bill(staked_cents, default, through_date, reserve, settle, note, sender, node=None):
+# what Beeminder said. An unstaked failure is priced for the record only.
+def _bill(staked_cents, through_date, reserve, settle, note, sender):
     s = charge_settings()
-    amount = int(staked_cents) if staked_cents else default(node, s)
+    amount = int(staked_cents) if staked_cents else stake_cents(s)
     spent = storage.qr_weekly_spent_cents(through_date)
     staked = bool(staked_cents) and s['live']
     capped = staked and (spent + amount) > s['cap_cents']
@@ -1335,7 +1338,7 @@ def plan_commit(ymd, now=None, settings=None):
     """THE COMMITMENT for one date's photo gates. Idempotent; every look calls it."""
     now = now or datetime.now()
     settings = settings or charge_settings()
-    stake = int(settings['default_cents']) if settings['live'] else None
+    stake = stake_cents(settings) if settings['live'] else None
     rows = {(r['start_min'], r['end_min']): r for r in storage.plan_gates_on(ymd)}
     lines = day_plan.gate_lines(storage.get_day_plan(ymd)['body'])
     stamp = now.isoformat(timespec='seconds')
@@ -1455,7 +1458,7 @@ def _plan_settle(g, now, today, lines):
 
 def plan_charge(g, reason, sender=None):
     return _bill(
-        g['staked_cents'], lambda node, s: int(s['default_cents']), g['date'],
+        g['staked_cents'], g['date'],
         lambda status, amount: storage.plan_gate_reserve(g['id'], reason, status, amount),
         lambda final, charge_id, amount: storage.plan_gate_settle_charge(
             g['id'], final, charge_id, amount),

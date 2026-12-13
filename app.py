@@ -2444,6 +2444,10 @@ def patch_settings():
     data = request.get_json()
     if 'timezone' in data and data['timezone'] not in VALID_TIMEZONES:
         return jsonify({'error': 'unknown timezone'}), 400
+    if 'gate_streak_since' in data:
+        # Where the miss streak starts counting: moving it forward would reset
+        # the streak, and lower every stake, without waiting. Written once.
+        return jsonify({'error': 'gate_streak_since is written once by the server'}), 400
     for key, value in data.items():
         storage.set_setting(key, value)
     if 'timezone' in data:
@@ -3183,6 +3187,9 @@ def get_gates_billing():
         'cap_cents': s['cap_cents'],
         'default_cents': s['default_cents'],
         'fee_cents': s['fee_cents'],
+        # Gates missed in a row, and what the next commitment will stake.
+        'streak': s['streak'],
+        'stake_cents': qr_judge.stake_cents(s),
         'spent_cents': storage.qr_weekly_spent_cents(today.isoformat()),
         'judge_last_run': (storage.get_settings() or {}).get('gate_judge_last_run'),
         'token': qr_judge.verify_token() if request.args.get('verify') else None,
@@ -3508,7 +3515,10 @@ def _gate_day_payload(node, ymd, now=None):
     off = bool(judged) and judged.get('charge_status') == 'n/a'
     if off:
         passed = False
-    stake = qr_judge.node_charge_cents(node, settings)
+    # What THIS day costs: the price its commitment carries, else what one
+    # would be stamped now (qr_judge.stake_cents — the miss streak).
+    c = storage.qr_get_commitment(node['id'], ymd)
+    stake = (c and c['staked_cents']) or qr_judge.stake_cents(settings)
 
     # THIS GATE'S OWN RECORD (2026-08-30, Quentin's instruction). The billing
     # panel answers "what did every gate cost me this week"; this answers "how

@@ -138,20 +138,73 @@ check('and does not count against the cap (nothing was charged)',
       storage.qr_weekly_spent_cents('2026-08-08') == 0,
       storage.qr_weekly_spent_cents('2026-08-08'))
 
-# ── per-gate amounts ─────────────────────────────────────────
-node = fresh(default=200)
-# Through the REAL write path, not by injecting the value: QR_NODE_FIELDS is an
-# allowlist, so a field missing from it is silently dropped.
-storage.qr_update_node(node['id'], {'charge_cents': 750})
-node2 = node_row(node['id'])
-check('a per-gate stake actually PERSISTS through qr_update_node',
-      node2.get('charge_cents') == 750, node2.get('charge_cents'))
-s = qr_judge.charge_settings()
-check('the per-gate stake is what a commitment stakes',
-      qr_judge.node_charge_cents(node2, s) == 750, qr_judge.node_charge_cents(node2, s))
-check('an UNSET per-gate stake falls back to the default, never to free',
-      qr_judge.node_charge_cents({'charge_cents': None}, s) == 200,
-      qr_judge.node_charge_cents({'charge_cents': None}, s))
+# ── THE MISS STREAK (2026-12-13, Quentin's instruction) ───────
+# Every gate missed in a row adds one more stake to the next; any gate met
+# resets it. One streak across gates and photo gates.
+node = fresh(default=250)
+price = lambda: qr_judge.stake_cents(qr_judge.charge_settings())
+storage.set_setting('gate_streak_since', '2026-12-01 00:00:00')
+seq = iter(range(10, 60))
+
+
+def verdict(ymd, reason, status, photo=False):
+    # Each verdict a second after the last: the streak is read in the order
+    # verdicts LANDED, and a fixture writing them all in one second would be
+    # asking the tie-break instead.
+    when = '2026-12-01 00:00:%02d' % next(seq)
+    conn = storage.get_conn()
+    if photo:
+        storage.plan_gate_put(ymd, 600, 610, 'Photo', 'task', None, ymd + 'T09:00:00')
+        pid = storage.plan_gates_on(ymd)[0]['id']
+        storage.plan_gate_reserve(pid, reason, status, None)
+        conn.execute('UPDATE plan_gate SET judged_at = ? WHERE id = ?', (when, pid))
+    else:
+        storage.qr_reserve_judgment(node['id'], ymd, reason, status)
+        conn.execute('UPDATE qr_charge_log SET created_at = ? WHERE node_id = ? AND date = ?',
+                     (when, node['id'], ymd))
+    conn.commit()
+    conn.close()
+
+
+check('no misses: a commitment stakes the stake', price() == 250, price())
+verdict('2026-08-01', 'absent', 'would_fire')
+check('one miss, charged or not: the next stakes twice it', price() == 500, price())
+verdict('2026-08-02', 'absent', 'capped')
+check('a capped miss is still a miss: three times', price() == 750, price())
+verdict('2026-08-03', None, 'n/a')
+check('a day the gate did not run neither raises nor resets it', price() == 750, price())
+verdict('2026-08-03', 'absent', 'stale', photo=True)
+check('a photo gate missed is in the same streak', price() == 1000, price())
+storage.qr_update_node(node['id'], {'charge_cents': 9900})
+check("a gate's own stake is dormant: the streak prices every gate",
+      price() == 1000, price())
+verdict('2026-08-04', None, 'ok')
+check('any gate met resets it to the stake', price() == 250, price())
+verdict('2026-08-05', 'absent', 'would_fire')
+verdict('2026-08-05', None, 'ok', photo=True)
+check('a photo gate met resets it too', price() == 250, price())
+verdict('2026-08-06', 'absent', 'would_fire')
+check('a miss after the reset starts the streak again', price() == 500, price())
+storage.set_setting('gate_streak_since', '2026-12-01 00:00:59')
+check('a verdict from before the streak began does not count', price() == 250, price())
+storage.set_setting('gate_streak_since', '2026-12-01 00:00:00')
+
+# One tick settles several gates in the same second: gates first, then photo
+# gates, and the tie breaks in that order.
+node = fresh(default=250)
+storage.set_setting('gate_streak_since', '2000-01-01 00:00:00')
+storage.qr_reserve_judgment(node['id'], '2026-08-07', None, 'ok')
+storage.plan_gate_put('2026-08-07', 600, 610, 'Photo', 'task', None, '2026-08-07T09:00:00')
+storage.plan_gate_reserve(storage.plan_gates_on('2026-08-07')[0]['id'], 'absent', 'would_fire', None)
+conn = storage.get_conn()
+conn.execute("UPDATE qr_charge_log SET created_at = '2026-12-02 09:00:00'")
+conn.execute("UPDATE plan_gate SET judged_at = '2026-12-02 09:00:00'")
+conn.commit()
+conn.close()
+check('in one second, the photo gate (settled after) is the later verdict',
+      price() == 500, price())
+
+node2 = fresh(default=200)
 calls = []
 qr_judge.charge_for_failure(node2, '2026-08-09', 'absent', 750, sender(calls))
 check('the staked amount is what is billed', calls and calls[0]['amount'] == '7.50', calls)
@@ -388,7 +441,7 @@ check('and the read-outs resolve the day to the window that was sealed',
       qr_judge.resolve_window(node_row(node['id']), D))
 node = fresh(default=500)
 tick('20:55', '21:00')
-storage.qr_update_node(node['id'], {'charge_cents': 900})
+storage.set_setting('gate_charge_cents', '900')
 judge_calls.clear()
 tick('22:05')
 check('a stake raised after the seal bills the sealed stake',
@@ -397,10 +450,10 @@ check('a stake raised after the seal bills the sealed stake',
 # A provisional row follows the gate until the opening.
 node = fresh(default=500)
 tick('20:50')
-storage.qr_update_node(node['id'], {'charge_cents': 700})
+storage.set_setting('gate_charge_cents', '700')
 tick('20:55')
 c = storage.qr_get_commitment(node['id'], D)
-check('before the opening the provisional stake follows the gate',
+check('before the opening the provisional stake follows the price',
       c and c['staked_cents'] == 700 and not c['sealed_at'], c)
 tick('21:00')
 check('and the opening seals it', storage.qr_get_commitment(node['id'], D)['sealed_at'],
@@ -417,6 +470,19 @@ tick('20:55')
 storage.qr_delete_node(node['id'])
 check('deleting a gate deletes its commitments',
       storage.qr_get_commitment(node['id'], D) is None)
+
+# THE MISS STREAK is priced as the window opens and sealed with it.
+node = fresh(default=250)
+tick('20:55', '21:00')
+storage.qr_reserve_judgment(node['id'], '2026-09-01', 'absent', 'would_fire')
+judge_calls.clear()
+tick('22:05')
+check('a miss judged after a window opened does not reprice that day',
+      len(judge_calls) == 1 and judge_calls[0]['amount'] == '2.50', judge_calls)
+tick(at('20:55', '2026-10-01'))
+c = storage.qr_get_commitment(node['id'], '2026-10-01')
+check('the next commitment stakes the streak as it stands: two misses, three stakes',
+      c and c['staked_cents'] == 750, c)
 
 
 # ── the switch, through its route ────────────────────────────
@@ -451,6 +517,8 @@ check('the billing panel lists what is at stake today',
       (node['id'], today.isoformat(), 500)
       in [(c['node_id'], c['date'], c['staked_cents']) for c in b['commitments']],
       b['commitments'])
+check('the billing panel says what the next commitment stakes, and the streak',
+      (b['stake_cents'], b['streak']) == (500, 0), (b.get('stake_cents'), b.get('streak')))
 check('and no longer reports a dry run or a code lock',
       not {'dryrun', 'charging_disabled', 'live_setting'} & set(b), sorted(b))
 d = cl.get(f'/api/accountability/nodes/{node["id"]}/day?date={today.isoformat()}').get_json()

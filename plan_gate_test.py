@@ -102,6 +102,10 @@ def arm(on):
 storage.set_setting('gate_charge_cents', '500')
 storage.set_setting('gate_card_fee_cents', '50')
 storage.set_setting('gate_weekly_cap_cents', '2500')
+# THE MISS STREAK off for these fixtures: one db carries every scenario, and
+# their misses would multiply each later stake. qr_charge_test pins the
+# streak; the last check here pins that a photo gate stakes it.
+storage.set_setting('gate_streak_since', '9999-01-01 00:00:00')
 arm(True)
 
 D = '2031-03-04'
@@ -515,6 +519,16 @@ walk('12:00', '2031-04-16')
 check('the floated gate was judged on its own day, from its row: missed, charged once',
       gate(600, D9)['charge_status'] == 'succeeded' and gate(600, D9)['failure_reason'] == 'absent',
       gate(600, D9))
+
+# THE MISS STREAK prices a photo gate too, at its commitment.
+storage.set_setting('gate_streak_since', '2000-01-01 00:00:00')
+misses = storage.gate_miss_streak()
+D10 = '2031-05-01'
+put('!9-9:10 Streak photo\n', D10)
+qr_judge.plan_commit(D10, now=datetime.fromisoformat(D10 + 'T08:55:00'))
+check('a photo gate commits the stake times one more per miss in a row',
+      misses > 0 and gate(540, D10)['staked_cents'] == 500 * (misses + 1),
+      (misses, gate(540, D10)))
 
 check('the assistant is not the judge',
       client.post('/api/plan-gates/judge', json={'claude': True},

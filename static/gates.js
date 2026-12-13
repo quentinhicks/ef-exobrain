@@ -414,7 +414,7 @@ function renderMoney() {
       </div>
       <div class="gd-hint">Off is immediate. Live asks twice, and reaches FORWARD only: a day is
         at stake only if charging was armed before its window opened.</div>`
-    + '<h3>At stake</h3>' + stakeList(b)
+    + '<h3>At stake</h3>' + streakLine(b) + stakeList(b)
     + '<h3>The locks, in the order they are checked</h3>'
     + row(mark(!judgeStale(b.judge_last_run)), 'The judge', escHtml(agoLabel(b.judge_last_run)),
       'Runs on the server every few minutes and freezes each finished day. Stale = nothing is being decided.')
@@ -433,17 +433,19 @@ function renderMoney() {
       'Kept in config.json on the server, never in the database or its backups. This page can '
         + 'set it or clear it, and can never read it back.')
     + `<div class="gd-actions"><button class="gd-btn" id="gd-verify">Check the token with Beeminder</button></div>`
-    + `<details class="gd-fold"${G.foldOpen ? ' open' : ''}><summary>Prices and the Beeminder account — ${money(b.default_cents)} default stake, ${money(b.cap_cents)} weekly cap</summary>`
+    + `<details class="gd-fold"${G.foldOpen ? ' open' : ''}><summary>Prices and the Beeminder account — ${money(b.default_cents)} stake, ${money(b.cap_cents)} weekly cap</summary>`
     + '<h3>Prices</h3>'
     + `<div class="gd-meter" title="${pct}% of the weekly cap"><span style="width:${pct}%"></span></div>
        <div class="gd-hint">${money(b.spent_cents)} charged in the last 7 days, of a ${money(b.cap_cents)} cap.
         A charge that would cross the cap is skipped whole and logged "capped".</div>`
     + `<div class="gd-form">
-        <label>Default stake <span class="gd-money-in">$<input type="number" min="0" step="0.25" id="gd-default" value="${(b.default_cents / 100).toFixed(2)}"></span></label>
+        <label>Stake <span class="gd-money-in">$<input type="number" min="0" step="0.25" id="gd-default" value="${(b.default_cents / 100).toFixed(2)}"></span></label>
         <label>Card fee <span class="gd-money-in">$<input type="number" min="0" step="0.05" id="gd-fee" value="${(b.fee_cents / 100).toFixed(2)}"></span></label>
         <label>Weekly cap <span class="gd-money-in">$<input type="number" min="0" step="1" id="gd-cap" value="${(b.cap_cents / 100).toFixed(2)}"></span></label>
         <button class="gd-btn" id="gd-save-prices">Save prices</button>
       </div>
+      <div class="gd-hint">Every gate costs the stake, times one more for each gate missed in a row
+        before its window opened; any gate met resets it.</div>
       <div class="gd-hint">The fee comes OUT of the stake: Beeminder is billed stake − fee (their
         floor is $1), while the ledger and the cap count the whole stake. Keep stakes at least fee + $1.</div>`
     + '<h3>Beeminder account</h3>'
@@ -494,6 +496,14 @@ function renderMoney() {
 // What the judge has committed for today and tomorrow (see qr_judge, THE
 // COMMITMENT). A day not listed cannot be charged, so this is the honest
 // answer to "will this charge me".
+// THE MISS STREAK (qr_judge.stake_cents): served, never re-counted here.
+function streakLine(b) {
+  if (b.stake_cents == null) return '';
+  const n = b.streak || 0;
+  return `<div class="gd-hint">${n ? `${n} gate${n === 1 ? '' : 's'} missed in a row, so the next`
+    : 'No misses in a row: the next'} gate to open stakes <b>${money(b.stake_cents)}</b>.</div>`;
+}
+
 function stakeList(b) {
   const cs = b.commitments || [];
   if (!cs.length) return emptyHtml('Nothing is committed for today or tomorrow.');
@@ -927,8 +937,7 @@ function renderGates() {
     const paused = !n.active || (n.pending_changes || []).some(p => p.field === 'active' && falsyFlag(p.new_value));
     const pend = (n.pending_changes || []).length;
     return `<button class="gd-gate-row${paused ? ' gd-dim' : ''}" data-open="${n.id}">
-      <div class="gd-row-line"><span class="gd-row-name">${escHtml(n.label)}</span>
-        <span class="gd-row-val">${n.charge_cents == null ? 'default stake' : money(n.charge_cents)}</span></div>
+      <div class="gd-row-line"><span class="gd-row-name">${escHtml(n.label)}</span></div>
       <div class="gd-badges">${proofBadge(n)}${!n.active ? '<span class="badge">paused</span>' : ''}${
         pend ? `<span class="badge badge-wait">${pend} scheduled</span>` : ''}${
         n.all_day ? '<span class="badge">all day</span>' : ''}</div>
@@ -952,7 +961,6 @@ function openEditor(id) {
     label: n.label, active, active0: active,
     proof: n.proof_mode || 'link', proof0: n.proof_mode || 'link',
     allDay: n.all_day ? '1' : '0', allDay0: n.all_day ? '1' : '0',
-    stake: n.charge_cents == null ? '' : (n.charge_cents / 100).toFixed(2),
     location: '', radius: n.geofence_radius_m || '',
     sched: false, rows: [],
     effective: '',
@@ -1096,9 +1104,6 @@ function renderSheet() {
         <label>Radius <input type="number" min="10" data-k="radius" value="${escHtml(v.radius)}"></label>
       </div>
       <div class="gd-hint">${n.geofence_lat != null ? `Pinned at ${Number(n.geofence_lat).toFixed(5)}, ${Number(n.geofence_lng).toFixed(5)}. ` : 'No place pinned: a scan from anywhere counts. '}Widening the radius or moving the place waits 24h.</div>` : ''}
-
-      <label class="gd-field">Stake <span class="gd-money-in">$<input type="number" min="0" step="0.25" data-k="stake" value="${escHtml(v.stake)}" placeholder="${G.billing ? (G.billing.default_cents / 100).toFixed(2) : 'default'}"></span></label>
-      <div class="gd-hint">What failing this gate costs, whole or nothing. Blank uses the default. Raising it applies now; lowering waits 24h.</div>
 
       ${scanKind ? `<div class="gd-field"><div class="gd-flabel">Scan link</div>
         <div class="gd-mono gd-wrap">${escHtml(scanUrl)}</div>
@@ -1535,8 +1540,6 @@ async function saveGate(n) {
   if (v.label.trim() && v.label.trim() !== n.label) body.label = v.label.trim();
   if (v.proof !== v.proof0) body.proof_mode = v.proof;
   if (v.allDay !== v.allDay0 && v.proof !== 'routine') body.all_day = v.allDay === '1' ? 1 : 0;
-  const stake = String(v.stake).trim() === '' ? null : Math.round(parseFloat(v.stake) * 100);
-  if (stake !== (n.charge_cents == null ? null : n.charge_cents)) body.charge_cents = stake;
   const radius = parseInt(v.radius);
   if (v.proof === 'link' && !isNaN(radius) && radius !== n.geofence_radius_m) body.geofence_radius_m = radius;
   if (v.location) {
@@ -1615,7 +1618,7 @@ function renderRules() {
     <li><b>Where a day's window comes from.</b> This day's change (a drag above) beats the schedule, which beats
       the weekly window, which beats the gate's default. The day view says which one set each window.</li>
     <li><b>Easing waits 24h; tightening is immediate.</b> Anything that makes a gate easier — a later deadline or an earlier opening, a
-      wider radius, a lower stake, pausing, deleting, all-day, link instead of tag — lands 24h later and can be
+      wider radius, pausing, deleting, all-day, link instead of tag — lands 24h later and can be
       called off until then. A tightening applies at once and cancels the pending easing on that field.</li>
     <li><b>Near the deadline, only tighter.</b> Within 24h of a gate's close its day can only be tightened —
       an earlier deadline or a later opening — and cannot be moved later, widened or called off. Putting a
@@ -1624,6 +1627,9 @@ function renderRules() {
       not run — stamped with the window it was judged against. Later settings never rewrite it. Only yesterday
       and today can move money; an older day found unjudged is judged "too old to charge".</li>
     <li><b>One gate, one proof, one price.</b> A day either costs the whole stake or nothing.</li>
+    <li><b>Misses in a row cost more.</b> Each gate missed in a row adds ${money(b.default_cents)} to the next
+      one's stake, across every gate and photo gate; any gate met resets it to ${money(b.default_cents)}.
+      A day's price is fixed when its window opens, so a miss judged after that raises the next one.</li>
     <li><b>The money rails.</b> The ${money(b.cap_cents)} weekly cap counts the last 7 days, and a charge that
       would cross it is skipped whole. A lost response is logged "unknown", counts against the cap, and is never
       retried — a retry of a charge that went through bills twice. Beeminder is billed the stake minus the

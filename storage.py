@@ -653,6 +653,12 @@ def init_db():
         conn.commit()
     _seed_social_actions(conn)
     conn.execute("INSERT OR IGNORE INTO setting (key, value) VALUES ('social_floor', '40')")
+    # THE MISS STREAK counts verdicts from here on (gate_miss_streak): a gate
+    # missed before the escalating stake existed was priced under the old
+    # rule and does not reach forward. Written ONCE — never clear it, or
+    # every miss since the last met gate would raise the next stake.
+    conn.execute("INSERT OR IGNORE INTO setting (key, value) "
+                 "VALUES ('gate_streak_since', datetime('now','localtime'))")
     conn.commit()
     try:
         conn.execute('SELECT type FROM area LIMIT 1')
@@ -9229,6 +9235,38 @@ def qr_weekly_spent_cents(through_date):
         (since, through_date, since, through_date)).fetchall()
     conn.close()
     return sum(int(r['amount_cents'] or 0) for r in rows)
+
+
+# THE MISS STREAK (2026-12-13, Quentin's instruction): every gate missed in a
+# row raises the next one's stake, and any gate met resets it. ONE streak
+# across gates and photo gates, in the order their verdicts LANDED — the
+# judge prices a day when it seals it, so what it can count is what had been
+# judged by then. A miss is any judged failure, charged or not (capped, stale,
+# would_fire, unknown alike: the gate was missed); 'n/a' (it did not run) is
+# neither. Only verdicts since gate_streak_since count.
+def gate_miss_streak():
+    conn = get_conn()
+    since = conn.execute("SELECT value FROM setting WHERE key = 'gate_streak_since'").fetchone()
+    if not since:
+        conn.close()
+        return 0
+    rows = conn.execute(
+        # Ties (one tick settles several gates in a second) break in the
+        # order the judge wrote them: gates by id, then photo gates.
+        '''SELECT created_at AS at, 0 AS src, id, failure_reason FROM qr_charge_log
+           WHERE created_at >= ? AND charge_status IS NOT NULL AND charge_status != 'n/a'
+           UNION ALL
+           SELECT judged_at, 1, id, failure_reason FROM plan_gate
+           WHERE judged_at >= ? AND charge_status IS NOT NULL AND charge_status != 'n/a'
+           ORDER BY at DESC, src DESC, id DESC''',
+        (since[0], since[0])).fetchall()
+    conn.close()
+    n = 0
+    for r in rows:
+        if r['failure_reason'] is None:
+            break
+        n += 1
+    return n
 
 
 def qr_charge_rows_between(from_date, to_date):

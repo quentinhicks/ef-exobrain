@@ -70,9 +70,9 @@ def cents_for(node_id, ymd):
     rows = [r for r in storage.qr_charge_rows_between(ymd, ymd) if r['node_id'] == node_id]
     if not rows:
         return None
-    stake = qr_judge.node_charge_cents(
-        [n for n in storage.qr_get_nodes() if n['id'] == node_id][0],
-        qr_judge.charge_settings())
+    # The BASE stake: these fixtures ask whole-or-nothing, and the miss streak
+    # (qr_charge_test) is what multiplies it.
+    stake = qr_judge.charge_settings()['default_cents']
     return int(stake * (1 - (rows[0]['credit_pct'] or 0) / 100.0))
 
 
