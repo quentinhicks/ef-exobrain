@@ -2410,10 +2410,13 @@ function wkOccOf(el) {
   // its tasks are the plan's (wkPlanOwner), never a placement lookup.
   if (el.classList.contains('wk-plan') || el.classList.contains('wk-frame')) {
     const line = parseInt(el.dataset.planLine);
-    if (!wkPlanOwner(el.dataset.date, line)) return null;
+    const owner = wkPlanOwner(el.dataset.date, line);
+    if (!owner) return null;
+    // The card names the LINE it adds to — a nested block's own words, not
+    // the category every block under it shares.
     return { key: el.dataset.sel, sel: el.dataset.sel, obj: el.dataset.obj, isPlan: true, isBlock: false,
              date: el.dataset.date, line, minute: parseInt(el.dataset.occMin),
-             name: el.dataset.name || 'Plan',
+             name: (el.classList.contains('wk-plan-nested') && owner.label) || el.dataset.name || 'Plan',
              span: wkSpan(parseInt(el.dataset.startMin), parseInt(el.dataset.endMin)) };
   }
   if (el.classList.contains('wk-ev')) {

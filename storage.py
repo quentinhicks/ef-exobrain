@@ -3844,12 +3844,17 @@ def _plan_sync(conn, ymd, text, base, stored):
 def _plan_take(conn, ymd, lines, P, p):
     m = p['minute']
     span, label = _block_at(conn, ymd, m) or ((m, m + 1), '')
+    depth = {}
+    for it, parent in day_plan.walk(P['items']):
+        depth[id(it)] = depth[id(parent)] + 1 if parent is not None else 0
     cands = [it for it, _ in _plan_live(P['items']) if it['start'] < span[1] and it['end'] > span[0]]
     if not cands:
         return lines
     over = lambda it: min(span[1], it['end']) - max(span[0], it['start'])
     same = [it for it in cands if label and (it['cat'] or '').lower() == label.lower()]
-    target = max(same or cands, key=lambda it: (over(it), -it['start']))
+    # A tie goes to the INNERMOST block: a pick on a nested block's start is
+    # that block, not the parent it shares the minute with (2026-12-16).
+    target = max(same or cands, key=lambda it: (over(it), depth[id(it)], -it['start']))
     after, indent = day_plan.task_insert_at(lines, target)
     lines = lines[:after + 1] + [day_plan.task_line(indent, p['content'], p['item_id'])] + lines[after + 1:]
     conn.execute("UPDATE engage_placement SET minute = ?, anchor = 'plan' WHERE date = ? AND item_id = ?",

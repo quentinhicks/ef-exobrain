@@ -335,6 +335,17 @@ check('a field that never saw it does not take it off the day',
 storage.delete_engage_placement(day, read)
 check('taken off the day elsewhere, its line goes', f'[{read:x}]' not in storage.get_day_plan(day)['body'])
 
+nested = '7:30-9. CWR201: Library\n  7:30-7:40. Walk\n  7:40-9. Read\n    7:40-8:15. Find book'
+put(nested, base=storage.get_day_plan(day)['body'])
+walk = storage.create_inbox_item('Bring card', 'active')['id']
+book = storage.create_inbox_item('Call number', 'active')['id']
+storage.set_engage_placement(day, walk, 450)      # picked on Walk, which starts with its parent
+storage.set_engage_placement(day, book, 460)      # picked on Find book, inside Read
+body = storage.get_day_plan(day)['body']
+check('placed on a nested block, a task goes under THAT block, not the parent sharing its minute',
+      f'  7:30-7:40. Walk\n    * Bring card [{walk:x}]' in body
+      and f'    7:40-8:15. Find book\n      * Call number [{book:x}]' in body, body)
+
 p = put('3:45-6. @ STOKES.\n* bring the badge')
 fr = p['frames'][0]
 badge = ids_of(p['body'])[0]
