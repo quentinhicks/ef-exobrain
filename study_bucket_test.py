@@ -33,6 +33,7 @@ os.chdir(tempfile.mkdtemp())
 sys.path.insert(0, HERE)
 
 import storage          # noqa: E402
+import testdb           # noqa: E402
 import qr_judge         # noqa: E402
 
 ok, bad = [], []
@@ -53,10 +54,7 @@ def day(n):
 
 
 def fresh(live=False, cap=2500, fee=0):
-    for f in ('tracker.db', 'config.json'):
-        if os.path.exists(f):
-            os.remove(f)
-    storage.init_db()
+    testdb.fresh()
     storage.qr_ensure_charge_columns()
     # ONE SWITCH (2026-10-01): armed, plus the credentials below.
     storage.set_setting('gate_charging_armed_at', '2026-09-29T12:00:00' if live else '')

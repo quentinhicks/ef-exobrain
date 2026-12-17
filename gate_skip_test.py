@@ -30,6 +30,7 @@ os.chdir(tempfile.mkdtemp())
 sys.path.insert(0, HERE)
 
 import storage          # noqa: E402
+import testdb           # noqa: E402
 import qr_judge         # noqa: E402
 
 ok, bad = [], []
@@ -46,10 +47,7 @@ FAR = (date_cls.today() + timedelta(days=6)).isoformat()
 
 
 def fresh():
-    for f in ('tracker.db', 'config.json'):
-        if os.path.exists(f):
-            os.remove(f)
-    storage.init_db()
+    testdb.fresh()
     storage.qr_ensure_charge_columns()
     storage.set_setting('gate_charging_live', '0')
     storage.set_setting('gate_charge_dryrun', '1')

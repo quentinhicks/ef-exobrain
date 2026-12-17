@@ -20,6 +20,7 @@ os.chdir(tempfile.mkdtemp())
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import storage          # noqa: E402
+import testdb           # noqa: E402
 import qr_judge         # noqa: E402
 
 fails = []
@@ -33,10 +34,7 @@ def check(label, cond, got=''):
 
 def fresh(armed=True, cap=2500, default=200, token='t', user='u'):
     """A clean db plus config, armed unless told otherwise, with one gate."""
-    for f in ('tracker.db', 'config.json'):
-        if os.path.exists(f):
-            os.remove(f)
-    storage.init_db()
+    testdb.fresh()
     storage.qr_ensure_charge_columns()
     # ONE SWITCH (2026-10-01): the arming stamp, plus the credentials.
     storage.set_setting('gate_charging_armed_at', '2026-09-29T12:00:00' if armed else '')

@@ -22,6 +22,7 @@ os.chdir(tempfile.mkdtemp())
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import storage          # noqa: E402
+import testdb           # noqa: E402
 import qr_judge         # noqa: E402
 
 fails = []
@@ -34,10 +35,7 @@ def check(label, cond, got=''):
 
 
 def fresh():
-    for f in ('tracker.db', 'config.json'):
-        if os.path.exists(f):
-            os.remove(f)
-    storage.init_db()
+    testdb.fresh()
     storage.qr_ensure_charge_columns()
     storage.set_setting('gate_charging_live', '0')
 
