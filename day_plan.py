@@ -570,6 +570,29 @@ def template(text):
     return '\n'.join(out if out is not None else keep)
 
 
+# A PLAN BLOCK DROPPED ON A BLOCK OF ITS CATEGORY NESTS UNDER IT (2026-12-17,
+# Quentin's instruction: "drop a block as an indentation to another block if
+# they share the same heading" — the heading being the CATEGORY, his pick).
+# Taken out (remove_block) and put back at the drop's start, its length and
+# tasks kept, so _nest_under decides where it goes: one rule for a typed
+# line, a grouping put down and a drop. A drop that would not nest is
+# refused — a plan block's hours are moved by its line, not by a drag.
+# Returns (text, the moved line, error).
+def nest_block(text, it, start):
+    if it['gate']:
+        return None, None, 'A photo gate stands alone: it does not nest under a block.'
+    rest, err = remove_block(text, it)
+    if err:
+        return None, None, err
+    out, line = insert_block(rest, start, start + it['end'] - it['start'], full_label(it),
+                             [(t['text'], t['id'], t['struck']) for t in it['tasks']])
+    if out is None:
+        return None, None, 'That time cannot be written into the plan without changing its other lines.'
+    if not any(k['line'] == line and p for k, p in walk(parse(out, stretch=False)['items'])):
+        return None, None, 'It shares no category with a block there, so it does not nest.'
+    return out, line, None
+
+
 def remove_block(text, it):
     if it['kids']:
         return None, 'It holds blocks of its own: take those out of the plan first.'

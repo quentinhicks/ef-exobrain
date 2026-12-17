@@ -5344,6 +5344,8 @@ body.pt-stale #app { padding-top: var(--stale-h, 20px); }
 }
 /* Slotted against a block's edge: the outline goes solid. */
 .cg-ghost-snap { border-style: solid; }
+/* The plan block a dragged one of its category would nest under. */
+.tl-block-plan.wk-nest-target { outline: 2px solid var(--text-primary); outline-offset: -2px; }
 #cal-overlay.cal-wk #right-panel,
 #cal-overlay.cal-wk #cal-strips { display: none; }
 

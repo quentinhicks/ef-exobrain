@@ -4496,23 +4496,78 @@ async function undoablePlanFloat(date, line) {
   if (res) await refreshAfterPlanWrite();
 }
 
-// A plan block dragged onto the staging goes there. It moves no time on the
-// calendar — its line is where its time is written.
+// Where a box dragged over the week would land: a ghost in the column at the
+// minute `at` names (wkColAt's answer), naming its hours. Shared by a
+// grouping's drag and a plan block's.
+function wkGhost(col, at, len, color) {
+  const base = at.date === col.dataset.date ? 0 : DAY_MIN;
+  const top = Math.round((at.minute + base - calWeek.range.start) / 60 * WK_HOUR_PX);
+  const ghost = document.createElement('div');
+  ghost.className = `cg-ghost${at.snapped ? ' cg-ghost-snap' : ''}`;
+  ghost.style.cssText = `top:${top}px;height:${Math.round(len / 60 * WK_HOUR_PX)}px;--cg-color:${color}`;
+  ghost.textContent = `${hhmmToAmPm(clockHHMM(at.minute))}–${hhmmToAmPm(clockHHMM((at.minute + len) % DAY_MIN))}`;
+  col.appendChild(ghost);
+}
+
+function wkGhostClear() {
+  document.querySelectorAll('.cg-ghost').forEach(x => x.remove());
+  document.querySelectorAll('.wk-nest-target').forEach(x => x.classList.remove('wk-nest-target'));
+}
+
+// A plan block dragged onto the staging goes there. DROPPED ON ANOTHER PLAN
+// BLOCK OF ITS CATEGORY on the same day it nests under it, at the time it was
+// dropped (2026-12-17, Quentin's instruction; day_plan.nest_block): the
+// target is lit and a ghost shows the hours. Anywhere else it moves no time —
+// its line is where its time is written.
 function wirePlanFloatDrag(col, d) {
   col.querySelectorAll('.tl-block-plan[data-plan-line]').forEach(el => {
     onPointerDrag(el, { keepClick: true, start(e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return null;
       if (e.target.closest('.tl-block-plan[data-plan-line]') !== el) return null;
-      let moved = false;
+      const date = el.dataset.obj.slice('plan:'.length);
+      const len = parseInt(el.dataset.endMin) - parseInt(el.dataset.startMin);
+      const grab = (e.clientY - el.getBoundingClientRect().top) / WK_HOUR_PX * 60;
+      let moved = false, nest = null;
       return {
-        move: (y, ev) => { moved = true; el.classList.add('cg-floating'); calGroupsOver(ev); },
+        move: (y, ev) => {
+          moved = true;
+          el.classList.add('cg-floating');
+          wkGhostClear();
+          nest = null;
+          if (calGroupsOver(ev) || !ev) return;
+          const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+          const on = hit && hit.closest('#cal-week .tl-block-plan[data-plan-line]');
+          const wcol = on && on.closest('.wk-col[data-date]');
+          if (!on || on === el || !el.dataset.cat || on.dataset.cat !== el.dataset.cat
+              || on.dataset.obj !== el.dataset.obj || !wcol) return;
+          const at = wkColAt(wcol, ev.clientY, grab, len);
+          if (at.date !== date) return;
+          nest = at;
+          on.classList.add('wk-nest-target');
+          wkGhost(wcol, at, len, getComputedStyle(el).getPropertyValue('--block-color'));
+        },
         end: async (y, ev) => {
           el.classList.remove('cg-floating');
+          wkGhostClear();
           if (moved && calGroupsOver(ev, true)) await undoablePlanFloat(d, parseInt(el.dataset.planLine));
+          else if (nest) await undoablePlanNest(date, parseInt(el.dataset.planLine), nest.minute);
         },
       };
     } });
   });
+}
+
+// The nest's undo puts the plan back as it was, `after` as the PUT's base, so
+// a line the server wrote since is kept rather than read as removed.
+async function undoablePlanNest(date, line, start) {
+  const res = await apiSend('/api/plan-blocks/nest', 'POST', { date, line, start }).catch(() => null);
+  const out = res && await res.json().catch(() => ({}));
+  if (!res || !res.ok) { toast((out && out.error) || 'Could not nest that block'); return; }
+  pushUndo('nested a plan block', async () => {
+    await apiSend(`/api/day-plan/${date}`, 'PUT', { body: out.before, base: out.after });
+    await refreshAfterPlanWrite(true);
+  });
+  await refreshAfterPlanWrite();
 }
 
 async function undoableGroupFloat(id) {
@@ -4641,27 +4696,18 @@ function wireCalGroups(host) {
       if (e.target.closest('input, button, .add-zone, .cg-resize')) return null;
       const grab = (e.clientY - el.getBoundingClientRect().top) / WK_HOUR_PX * 60;
       let at = null;
-      const clear = () => document.querySelectorAll('.cg-ghost').forEach(x => x.remove());
       el.classList.add('cg-dragging');
       return {
         move: (y, ev) => {
           calGroupsOver(ev);
           const hit = ev && document.elementFromPoint(ev.clientX, ev.clientY);
           const col = hit && hit.closest('#cal-week .wk-col[data-date]');
-          clear();
+          wkGhostClear();
           at = col ? { col, ...wkColAt(col, ev.clientY, grab, g.dur_min) } : null;
-          if (!at) return;
-          const rg = calWeek.range;
-          const base = at.date === col.dataset.date ? 0 : DAY_MIN;
-          const top = Math.round((at.minute + base - rg.start) / 60 * WK_HOUR_PX);
-          const ghost = document.createElement('div');
-          ghost.className = `cg-ghost${at.snapped ? ' cg-ghost-snap' : ''}`;
-          ghost.style.cssText = `top:${top}px;height:${Math.round(g.dur_min / 60 * WK_HOUR_PX)}px;--cg-color:${g.color}`;
-          ghost.textContent = `${hhmmToAmPm(clockHHMM(at.minute))}–${hhmmToAmPm(clockHHMM((at.minute + g.dur_min) % DAY_MIN))}`;
-          col.appendChild(ghost);
+          if (at) wkGhost(col, at, g.dur_min, g.color);
         },
         end: async (y, ev) => {
-          clear();
+          wkGhostClear();
           el.classList.remove('cg-dragging');
           calGroupsOver(ev, true);
           if (at) await undoableGroupPlace(g.id, at.date, at.minute);

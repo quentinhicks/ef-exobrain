@@ -542,6 +542,38 @@ check('a line after midnight draws past 24:00 on its day and early on the next',
       own == [(1470, 1530)] and nxt == [(30, 90)], (own, nxt))
 storage.set_day_plan(n1, '')
 
+# ── 12. a plan block DROPPED on a block of its category nests there ──
+def nest(text, line, start):
+    return day_plan.nest_block(text, day_plan.find_block(text, line=line), start)
+
+out, ln, err = nest('9-10. COS333: Lecture\n14-15. COS333: Reading\n  * Ch 3 [1a]', 2, 570)
+check('dropped on one of its category, a block nests there at the drop time, tasks with it',
+      out == '9-10:30. COS333:\n  9-10. Lecture\n  9:30-10:30. Reading\n    * Ch 3 [1a]' and ln == 3, out)
+out, ln, err = nest('9-11. COS333:\n  9-10. Lecture\n  10-11. Lab\n14-16. COS333:\n  14-15. Reading\n  15-16. Notes', 3, 870)
+check('a nested block moves to another header, and the one it left folds back',
+      out == '9-10. COS333: Lecture\n14-16. COS333:\n  14-15. Reading\n  14:30-15:30. Lab\n  15-16. Notes', out)
+for why, text, line in [('another category', '9-10. COS333: Lecture\n14-15. Recruiting: Calls', 2),
+                        ('no category', '9-10. COS333: Lecture\n14-15. Reading', 2),
+                        ('a photo gate', '9-10. COS333: Lecture\n!14-15. COS333: Photo', 2),
+                        ('a block holding blocks', '9-11. COS333:\n  9-10. Lecture\n14-15. COS333: Reading', 1)]:
+    out, ln, err = nest(text, line, 570)
+    check(f'{why} is refused in words, nothing written', out is None and err, (out, err))
+
+nd = '2031-06-02'
+storage.set_day_plan(nd, '9-10. COS333: Lecture\n14-15. COS333: Reading')
+r = client.post('/api/plan-blocks/nest', json={'date': nd, 'line': 2, 'start': 570})
+j = r.get_json()
+check('the route writes it through the plan', r.status_code == 200
+      and storage.get_day_plan(nd)['body'] == j['after'] and '  9:30-10:30. Reading' in j['after'], j)
+client.put(f'/api/day-plan/{nd}', json={'body': j['before'], 'base': j['after']})
+check('...and its undo puts the plan back exactly',
+      storage.get_day_plan(nd)['body'] == '9-10. COS333: Lecture\n14-15. COS333: Reading', storage.get_day_plan(nd)['body'])
+storage.set_day_plan(nd, '9-10. COS333: Lecture\n14-15. Recruiting: Calls')
+r = client.post('/api/plan-blocks/nest', json={'date': nd, 'line': 2, 'start': 570})
+check('a refused drop is a 409 with its reason', r.status_code == 409 and r.get_json()['error'] and storage.get_day_plan(nd)['body'].endswith('14-15. Recruiting: Calls'), r.get_json())
+check('a malformed drop is a 400', client.post('/api/plan-blocks/nest', json={'date': nd, 'line': '2'}).status_code == 400)
+storage.set_day_plan(nd, '')
+
 print()
 print(f'{len(fails)} FAILED' if fails else 'All checks passed.')
 sys.exit(1 if fails else 0)

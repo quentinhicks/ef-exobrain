@@ -5713,6 +5713,17 @@ def plan_block_group(ymd, line=None, start=None, label=None):
                   'tasks': tasks, 'start': it['start'], 'end': it['end'], 'gate': it['gate']}, None
 
 
+# The plan block on `line` dropped on a block of its category at `start`:
+# the plan with it nested there (day_plan.nest_block). Returns (text, line,
+# error); app.py writes the text through the plan's one door.
+def plan_block_nest(ymd, line, start):
+    body = get_day_plan(ymd)['body']
+    it = day_plan.find_block(body, line=line)
+    if not it:
+        return None, None, 'That block is no longer in the plan.'
+    return day_plan.nest_block(body, it, int(start))
+
+
 # A grouping placed before 2026-11-28 was a day_block (group_id); placing
 # one now writes a plan line instead. Kept only so such a block can float.
 def place_group(id, ymd, start_min):

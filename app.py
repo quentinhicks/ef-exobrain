@@ -2231,6 +2231,25 @@ def plan_block_float():
     return jsonify(dict(g, from_start=fields['start'], from_date=ymd))
 
 
+# A plan block dropped on a block of its category nests under it. Answers
+# the plan as it was (`before`) and is (`after`): the undo puts `before` back
+# through the PUT, `after` as its base.
+@app.route('/api/plan-blocks/nest', methods=['POST'])
+def plan_block_nest():
+    data = request.get_json(force=True) or {}
+    ymd = data.get('date') or ''
+    if not _YMD_RE.match(ymd) or not isinstance(data.get('line'), int) or not isinstance(data.get('start'), int):
+        return jsonify({'error': 'date (YYYY-MM-DD), line and start are required'}), 400
+    base = storage.get_day_plan(ymd)['body']
+    text, line, err = storage.plan_block_nest(ymd, data['line'], data['start'])
+    if err:
+        return jsonify({'error': err}), 409
+    plan = _write_day_plan(ymd, text, base)
+    if plan.get('refused'):
+        return jsonify({'error': plan['refused']}), 409
+    return jsonify({'line': line, 'before': base, 'after': plan['body']})
+
+
 @app.route('/api/groups/<int:id>/float', methods=['POST'])
 def group_float(id):
     if not storage.get_group(id):
