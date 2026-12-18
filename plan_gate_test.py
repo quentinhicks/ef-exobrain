@@ -530,6 +530,52 @@ check('a photo gate commits the stake times one more per miss in a row',
       misses > 0 and gate(540, D10)['staked_cents'] == 500 * (misses + 1),
       (misses, gate(540, D10)))
 
+# ── STRICT: a `!!` line (2026-12-17) ──
+P = day_plan.gate_lines('!!9-9:10 Strict photo\n!10-10:10 Soft photo')
+check('!! is a strict gate, ! is not',
+      P[(540, 550)]['strict'] is True and P[(600, 610)]['strict'] is False, P)
+check('switching ! to !! once its window opened is refused (the lock)',
+      day_plan.locked_change('!9-9:10 X', '!!9-9:10 X', 545) == 'X')
+check('...and free before it opens', day_plan.locked_change('!9-9:10 X', '!!9-9:10 X', 500) is None)
+check('a strict gate moved to groupings comes back strict',
+      day_plan.insert_block('', 540, 550, 'X', [], gate=2)[0].startswith('!!9-9:10.'))
+D11 = '2031-05-02'
+put('!!9-9:10 Strict photo\n', D11)
+at('08:55', D11)
+qr_judge.plan_commit(D11)
+at('09:01', D11)
+qr_judge.plan_commit(D11)
+sg = gate(540, D11)
+check('the strict flag is sealed with the gate', sg['strict'] == 1 and sg['sealed_at'], sg)
+check('billing cannot be disarmed while a strict gate stands',
+      client.patch('/api/gates/billing', json={'armed': False}).status_code == 409)
+check('...nor by the old switch name, a lower stake or cap, a higher fee',
+      client.patch('/api/gates/billing', json={'gate_charging_live': False}).status_code == 409
+      and client.patch('/api/gates/billing', json={'gate_charge_cents': 100}).status_code == 409
+      and client.patch('/api/gates/billing', json={'gate_weekly_cap_cents': 100}).status_code == 409
+      and client.patch('/api/gates/billing', json={'gate_card_fee_cents': 400}).status_code == 409)
+check('...nor by removing the Beeminder credentials',
+      client.patch('/api/config', json={'beeminder_auth_token': '__clear__'}).status_code == 409
+      and client.patch('/api/config', json={'beeminder_user': ''}).status_code == 409)
+check('raising the stake is still free', client.patch('/api/gates/billing',
+      json={'gate_charge_cents': 500, 'gate_weekly_cap_cents': 2500, 'gate_card_fee_cents': 50}).status_code == 200)
+pid = prove(sg['id']).get_json()['id']
+check('a pass judged by the lenient standard is refused on a strict gate',
+      verdict(pid, True).status_code == 409)
+r = client.post(f'/api/plan-gates/proofs/{pid}/verdict', json={'pass': False, 'reason': 'half done', 'strict': True})
+restamp('plan_gate_proof', pid, 'judged_at')
+check('...a fail is taken', r.status_code == 200)
+at('09:10', D11)
+v = view(540, D11)
+check('a strict failure has no hour to disagree', v['state'] == 'missed' and not v['can_appeal']
+      and v['appeal_until'] is None and v['strict'] is True, v)
+check('...and an appeal is refused', prove(sg['id'], comment='but').status_code == 409)
+qr_judge.plan_judge()
+check('...it settles at the close, charged', gate(540, D11)['charge_status'] == 'succeeded', gate(540, D11))
+check('settled, billing can be turned off again',
+      client.patch('/api/gates/billing', json={'armed': False}).status_code == 200)
+arm(True)
+
 check('the assistant is not the judge',
       client.post('/api/plan-gates/judge', json={'claude': True},
                   headers={'X-QPA-Actor': 'assistant'}).status_code == 403)

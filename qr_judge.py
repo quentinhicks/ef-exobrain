@@ -1344,7 +1344,7 @@ def plan_commit(ymd, now=None, settings=None):
     stamp = now.isoformat(timespec='seconds')
     for key, g in lines.items():
         if now < _plan_dt(ymd, key[0]):
-            storage.plan_gate_put(ymd, key[0], key[1], g['title'], g['task'], stake, stamp)
+            storage.plan_gate_put(ymd, key[0], key[1], g['title'], g['task'], stake, stamp, g['strict'])
     # Sealed from the ROWS, never the text: a line taken out after its window
     # opened (moved to groupings) was still committed by the look before.
     for key, r in rows.items():
@@ -1355,6 +1355,45 @@ def plan_commit(ymd, now=None, settings=None):
         elif not r['sealed_at'] and r['charge_status'] is None and r['checked_at'] \
                 and datetime.fromisoformat(r['checked_at']) >= opens - timedelta(minutes=COMMIT_LEAD_MIN):
             storage.plan_gate_seal(r['id'], stamp, r['staked_cents'] if settings['live'] else None)
+
+
+# WHILE A STRICT GATE STANDS, BILLING CANNOT BE TURNED OFF (2026-12-17,
+# Quentin's instruction). It stands from its `!!` line being written for a
+# day not yet past its close, through its row being settled (yesterday and
+# today, the days that may pay). Taking the line out before its window opens
+# is still free, as for any plan line, and is the way back.
+def strict_gates_standing(now=None):
+    now = now or datetime.now()
+    today = now.date().isoformat()
+    out = []
+    for ymd, body in storage.day_plans_with_strict(today):
+        out += [g['title'] for key, g in day_plan.gate_lines(body).items()
+                if g['strict'] and now < _plan_dt(ymd, key[1])]
+    out += [g['title'] for g in storage.plan_gates_between(_date_plus(today, -1), '9999-12-31')
+            if g['strict'] and g['charge_status'] is None and g['title'] not in out]
+    return out
+
+
+def billing_lock_refusal(change, now=None):
+    """Why this change to billing is refused, or None. `change` is what a
+    billing PATCH or a config PATCH would set; '' for a credential is clearing
+    it. Anything that turns billing off in effect counts: disarming, a lower
+    stake or weekly cap, a higher card fee, a credential removed."""
+    standing = strict_gates_standing(now)
+    if not standing:
+        return None
+    s = charge_settings()
+    num = lambda k: max(0, int(change[k]))   # as the route stores it
+    off = (('armed' in change and not change['armed'])
+           or ('gate_charge_cents' in change and num('gate_charge_cents') < s['default_cents'])
+           or ('gate_weekly_cap_cents' in change and num('gate_weekly_cap_cents') < s['cap_cents'])
+           or ('gate_card_fee_cents' in change and num('gate_card_fee_cents') > s['fee_cents'])
+           or any(k in change and not str(change[k] or '').strip()
+                  for k in ('beeminder_auth_token', 'beeminder_user')))
+    if not off:
+        return None
+    return ('"%s" is a strict gate (!!), so billing cannot be turned off, lowered or '
+            'disconnected until it is settled' % standing[0])
 
 
 def plan_lock_refusal(ymd, body, now=None, old=None, free=()):
@@ -1425,8 +1464,10 @@ def plan_gate_state(g, proofs, now=None):
         # A proof sent inside the window is still with the judge.
         return dict(out, state='judging')
     failed_at = max([closes] + [decided(p) for p in sent])
-    until = failed_at + timedelta(minutes=PHOTO_APPEAL_MIN)
-    out['appeal_until'] = until
+    # A STRICT gate (`!!`) has no hour to disagree: its failure is final as
+    # soon as nothing sent in the window is still with the judge.
+    until = failed_at + timedelta(minutes=0 if g.get('strict') else PHOTO_APPEAL_MIN)
+    out['appeal_until'] = until if until > failed_at else None
     if now < until:
         return dict(out, state='judging' if waiting else 'failed', can_appeal=True)
     if waiting:
@@ -1493,7 +1534,7 @@ def _plan_view(g, now):
     iso = lambda d: d.isoformat(timespec='seconds') if d else None
     return {'id': g['id'], 'date': g['date'], 'start_min': g['start_min'],
             'end_min': g['end_min'], 'title': g['title'], 'task': g['task'],
-            'state': st['state'], 'reason': st['reason'], 'fail_key': st['fail_key'],
+            'strict': bool(g.get('strict')), 'state': st['state'], 'reason': st['reason'], 'fail_key': st['fail_key'],
             'can_prove': st['can_prove'], 'can_appeal': st['can_appeal'],
             'opens': iso(st['opens']), 'closes': iso(st['closes']),
             'appeal_until': iso(st['appeal_until']),
@@ -1577,11 +1618,20 @@ def photo_judge_poll(claude, now=None):
     return {'queue': queue, 'notify': notify, 'notices': plan_gate_notices('desktop', now)}
 
 
-def photo_verdict_refusal(proof, now=None):
-    """Why a verdict for this proof is refused, or None. Once, and in time."""
+def photo_verdict_refusal(proof, now=None, verdict=None):
+    """Why a verdict for this proof is refused, or None. Once, and in time.
+
+    A PASS on a strict gate must say it was judged by the strict standard
+    (`strict: true`): a desktop judge older than `!!` would hold it to the
+    lenient one, so its pass is refused and the proof fails unjudged."""
     now = now or datetime.now()
     if not proof:
         return 'No such proof'
+    verdict = verdict or {}
+    if verdict.get('pass') and not verdict.get('strict'):
+        g = storage.plan_gate_get(proof['gate_id'])
+        if g and g.get('strict'):
+            return 'A strict gate is judged by the strict standard; update the photo judge'
     if proof['verdict']:
         return 'This proof was already judged'
     if now >= datetime.fromisoformat(proof['created_at']) + timedelta(minutes=PHOTO_JUDGE_GRACE_MIN):

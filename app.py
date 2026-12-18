@@ -2153,7 +2153,7 @@ def groups_route():
     # `id` and `tasks` are only ever sent by an undo replaying a delete.
     return jsonify(storage.create_group(body['label'], body['dur_min'], id=data.get('id') or None,
                                         tasks=[int(t) for t in data.get('tasks') or []],
-                                        gate=data.get('gate') is True)), 201
+                                        gate=data.get('gate') if data.get('gate') in (1, 2) else 0)), 201
 
 
 @app.route('/api/groups/<int:id>', methods=['PATCH', 'DELETE'])
@@ -2361,7 +2361,7 @@ def post_photo_verdict(id):
     data = request.get_json() or {}
     if not isinstance(data.get('pass'), bool):
         return jsonify({'error': 'send pass (true or false) and a reason'}), 400
-    refusal = qr_judge.photo_verdict_refusal(storage.plan_gate_proof_get(id))
+    refusal = qr_judge.photo_verdict_refusal(storage.plan_gate_proof_get(id), verdict=data)
     if refusal or not storage.plan_gate_verdict(id, 'pass' if data['pass'] else 'fail',
                                                 str(data.get('reason') or '')[:2000]):
         return jsonify({'error': refusal or 'This proof was already judged'}), 409
@@ -3248,6 +3248,13 @@ def patch_gates_billing():
     # The switch and the three amounts. The TOKEN is not among them by design:
     # it lives in config.json so that no request can read it back.
     data = request.get_json() or {}
+    change = {k: data[k] for k in ('gate_weekly_cap_cents', 'gate_charge_cents', 'gate_card_fee_cents')
+              if k in data}
+    if 'armed' in data or 'gate_charging_live' in data:
+        change['armed'] = data.get('armed', data.get('gate_charging_live'))
+    refusal = qr_judge.billing_lock_refusal(change)
+    if refusal:
+        return jsonify({'error': refusal}), 409
     allowed = {
         'gate_weekly_cap_cents': lambda v: str(max(0, int(v))),
         'gate_charge_cents': lambda v: str(max(0, int(v))),
@@ -3378,6 +3385,10 @@ def patch_config():
             values[key] = text
     if cleared:
         values.update({k: '' for k in cleared})
+    refusal = qr_judge.billing_lock_refusal({k: values[k] for k in ('beeminder_auth_token', 'beeminder_user')
+                                             if k in values})
+    if refusal:
+        return jsonify({'error': refusal}), 409
     if values:
         # CASCADE (ledger_test): sheets_item_seed rows are ADDRESSES into one
         # tab. Point the app at a different tab and every remembered row number

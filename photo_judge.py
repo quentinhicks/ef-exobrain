@@ -68,6 +68,17 @@ having had the time or the will is never one.
 
 reason: one or two plain sentences addressed to him, saying what you saw."""
 
+# A STRICT gate (a `!!` line, 2026-12-17, Quentin's instruction) replaces the
+# standard above. The server refuses a pass on one that does not say it was
+# judged this way (qr_judge.photo_verdict_refusal).
+STRICT = """
+
+THIS GATE IS STRICT. It overrides the standard above and the excuse rule:
+- Pass ONLY when the photos show the task DONE, complete as he described it.
+  Progress, a task nearly done, or most of it done FAILS.
+- NO EXCUSE passes it, whatever photo backs it. Only the task done clears it.
+- There are no appeals; judge what is in front of you as final."""
+
 SCHEMA = json.dumps({'type': 'object', 'additionalProperties': False,
                      'required': ['pass', 'reason'],
                      'properties': {'pass': {'type': 'boolean'}, 'reason': {'type': 'string'}}})
@@ -213,6 +224,8 @@ class PhotoJudge:
         head = ['TASK (his words): ' + g['task'],
                 'WINDOW: %s-%s on %s' % (_hhmm(g['start_min']), _hhmm(g['end_min']), g['date']),
                 'THIS IS: ' + ('an APPEAL of a failure' if p['kind'] == 'appeal' else 'a PROOF')]
+        if g.get('strict'):
+            head.append('STANDARD: STRICT - the task must be shown DONE; no excuse passes it.')
         content = [{'type': 'text', 'text': '\n'.join(head)}]
         n = 0
         for q in item['earlier'] + [p]:
@@ -234,10 +247,11 @@ class PhotoJudge:
     # proof then waits for the next poll, and fails once its grace is gone.
     def judge(self, claude, item):
         os.makedirs(JUDGE_DIR, exist_ok=True)
+        strict = bool(item['gate'].get('strict'))
         args = [claude, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
                 '--verbose', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
                 '--no-session-persistence', '--json-schema', SCHEMA,
-                '--append-system-prompt', PROMPT]
+                '--append-system-prompt', PROMPT + (STRICT if strict else '')]
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
         try:
             out = subprocess.run(args, input=json.dumps(self._message(item)) + '\n',
@@ -254,5 +268,5 @@ class PhotoJudge:
                 continue
             got = evt.get('structured_output') if evt.get('type') == 'result' else None
             if isinstance(got, dict) and isinstance(got.get('pass'), bool):
-                return {'pass': got['pass'], 'reason': str(got.get('reason') or '')}
+                return {'pass': got['pass'], 'reason': str(got.get('reason') or ''), 'strict': strict}
         return None

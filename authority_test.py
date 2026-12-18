@@ -94,6 +94,12 @@ READS = {
     'plan_gate_get': 'the judge\'s own photo-gate rows, read back.',
     'plan_gates_on': 'the judge\'s own photo-gate rows, read back.',
     'plan_gates_open': 'the judge\'s own photo-gate rows — what is still to settle.',
+    'plan_gates_between': 'the judge\'s own photo-gate rows; read only to REFUSE turning billing '
+        'off while a strict one is unsettled (billing_lock_refusal) — it can stop a loosening, '
+        'never move money.',
+    'day_plans_with_strict': 'his plan text (the plan PUT, under day_plan.locked_change); read '
+        'only to REFUSE turning billing off while a `!!` line stands. A client writing one can '
+        'only make billing harder to turn off, never cheaper.',
     'plan_gate_put': 'written BY the judge before a window opens; refuses a sealed row in its own WHERE.',
     'plan_gate_seal': 'written BY the judge at the first look after the window opens.',
     'plan_gate_drop': 'written BY the judge; refuses a sealed or judged row in its own WHERE.',

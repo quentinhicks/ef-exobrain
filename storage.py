@@ -1532,6 +1532,7 @@ def init_db():
         conn.execute('ALTER TABLE day_block ADD COLUMN group_id INTEGER')
     # A PHOTO GATE MOVED TO GROUPINGS STAYS ONE (2026-12-03): put back down
     # it is written as a `!` line again.
+    # 0, or the gate it was: 1 a `!` photo gate, 2 a strict `!!` one.
     if 'gate' not in {r[1] for r in conn.execute('PRAGMA table_info(block_group)')}:
         conn.execute('ALTER TABLE block_group ADD COLUMN gate INTEGER NOT NULL DEFAULT 0')
     # A DAY'S PLAN, AS TEXT (2026-10-28, Quentin's design "Calendar Plan"):
@@ -1581,6 +1582,10 @@ def init_db():
     # (qr_judge.plan_gate_notices). Beside `notified`, which is the failure's.
     if 'noticed' not in {r[1] for r in conn.execute('PRAGMA table_info(plan_gate)')}:
         conn.execute("ALTER TABLE plan_gate ADD COLUMN noticed TEXT NOT NULL DEFAULT ''")
+    # A `!!` line: STRICT (qr_judge.plan_gate_state, photo_judge's standard).
+    # Written with the provisional row and frozen with it at the seal.
+    if 'strict' not in {r[1] for r in conn.execute('PRAGMA table_info(plan_gate)')}:
+        conn.execute('ALTER TABLE plan_gate ADD COLUMN strict INTEGER NOT NULL DEFAULT 0')
     # What was sent to clear one, and what Claude said: 'proof' inside the
     # window, 'appeal' in the hour after a failure. verdict NULL is waiting
     # for the judge on the desktop; it is written once (plan_gate_verdict).
@@ -3651,6 +3656,16 @@ def _plan_segments(conn, on_date, offset):
     return out
 
 
+# Every plan from `ymd` on whose text holds a `!!` (a strict photo gate may):
+# [(date, body)], read by qr_judge.strict_gates_standing.
+def day_plans_with_strict(ymd):
+    conn = get_conn()
+    rows = conn.execute("SELECT date, body FROM day_plan WHERE date >= ? AND body LIKE '%!!%' "
+                        'ORDER BY date', (ymd,)).fetchall()
+    conn.close()
+    return [(r['date'], r['body']) for r in rows]
+
+
 # The plan as its sheet and the calendar read it: the text, what could not be
 # read, and its @ frames — each with its colour (the name rule) and tasks.
 def get_day_plan(ymd):
@@ -3964,16 +3979,16 @@ def plan_gate_get(id):
     return dict(row) if row else None
 
 
-def plan_gate_put(ymd, start, end, title, task, staked_cents, checked_at):
+def plan_gate_put(ymd, start, end, title, task, staked_cents, checked_at, strict=False):
     conn = get_conn()
     conn.execute(
-        '''INSERT INTO plan_gate (date, start_min, end_min, title, task, staked_cents, checked_at)
-           VALUES (?,?,?,?,?,?,?)
+        '''INSERT INTO plan_gate (date, start_min, end_min, title, task, staked_cents, checked_at, strict)
+           VALUES (?,?,?,?,?,?,?,?)
            ON CONFLICT(date, start_min, end_min) DO UPDATE SET
-             title = excluded.title, task = excluded.task,
+             title = excluded.title, task = excluded.task, strict = excluded.strict,
              staked_cents = excluded.staked_cents, checked_at = excluded.checked_at
            WHERE plan_gate.sealed_at IS NULL AND plan_gate.charge_status IS NULL''',
-        (ymd, start, end, title, task, staked_cents, checked_at))
+        (ymd, start, end, title, task, staked_cents, checked_at, 1 if strict else 0))
     conn.commit()
     conn.close()
 
@@ -5614,7 +5629,7 @@ def get_group(id):
 def create_group(label, dur_min, id=None, tasks=(), gate=False):
     conn = get_conn()
     cur = conn.execute('INSERT INTO block_group (id, label, dur_min, gate) VALUES (?, ?, ?, ?)',
-                       (id or None, label, int(dur_min), 1 if gate else 0))
+                       (id or None, label, int(dur_min), int(gate or 0)))
     gid = id or cur.lastrowid
     for n, item_id in enumerate(tasks):
         conn.execute('INSERT OR IGNORE INTO block_group_task (group_id, item_id, position) VALUES (?, ?, ?)',
@@ -5692,7 +5707,7 @@ def group_plan_text(id, ymd, start_min):
     body = get_day_plan(ymd)['body']
     start = int(start_min)
     text, line = day_plan.insert_block(body, start, start + g['dur_min'], g['label'],
-                                       [(t['text'], t['id']) for t in g['tasks']], gate=bool(g.get('gate')))
+                                       [(t['text'], t['id']) for t in g['tasks']], gate=int(g.get('gate') or 0))
     if text is None:
         return None, None, 'That time cannot be written into the plan without changing its other lines.'
     return text, line, None
@@ -5710,7 +5725,8 @@ def plan_block_group(ymd, line=None, start=None, label=None):
         return None, None, err
     tasks = [t['id'] for t in it['tasks'] if t['id'] and not t['struck']]
     return text, {'label': day_plan.full_label(it), 'dur_min': max(15, it['end'] - it['start']),
-                  'tasks': tasks, 'start': it['start'], 'end': it['end'], 'gate': it['gate']}, None
+                  'tasks': tasks, 'start': it['start'], 'end': it['end'],
+                  'gate': 2 if it['strict'] else int(it['gate'])}, None
 
 
 # The plan block on `line` dropped on a block of its category at `start`:

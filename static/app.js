@@ -4607,7 +4607,7 @@ function groupDelete(g) {
   return groupWrite(`deleted "${g.label}"`,
     () => apiSend(`/api/groups/${g.id}`, 'DELETE'),
     () => apiSend('/api/groups', 'POST', { id: g.id, label: g.label, dur_min: g.dur_min,
-                                           tasks: g.tasks.map(t => t.id), gate: !!g.gate }));
+                                           tasks: g.tasks.map(t => t.id), gate: g.gate || 0 }));
 }
 
 // A GROUPING'S CARD (2026-11-29, Quentin's instruction: "right click a
@@ -15369,11 +15369,16 @@ function pgReason(g) {
            unjudged: 'Claude Code could not judge the photos in time' }[g.reason] || g.reason || '';
 }
 
+// A STRICT gate (`!!`) says so wherever it asks for photos: done, not
+// progress; no excuse; no hour to disagree after the close.
+const PG_STRICT = ' Strict: only the task DONE passes — no excuses, no appeals.';
+
 function pgWords(g) {
   const at = iso => (iso || '').slice(11, 16);
+  const strict = g.strict ? PG_STRICT : '';
   switch (g.state) {
-    case 'upcoming': return `Photo gate — send photos that show it done between ${at(g.opens)} and ${at(g.closes)}.`;
-    case 'open': return `Send photos that show it done, by ${at(g.closes)}.`;
+    case 'upcoming': return `Photo gate — send photos that show it done between ${at(g.opens)} and ${at(g.closes)}.${strict}`;
+    case 'open': return `Send photos that show it done, by ${at(g.closes)}.${strict}`;
     case 'judging': return 'Claude is judging the photos…';
     case 'met': return g.reason ? `Met — ${g.reason}` : 'Met.';
     case 'off': return 'Not a commitment: it was not seen before its window opened, so it costs nothing.';
@@ -15382,7 +15387,7 @@ function pgWords(g) {
   }
   return g.can_appeal
     ? `Not met — ${pgReason(g)}. You can disagree until ${at(g.appeal_until)}: say why, with photos if they help.`
-    : `Not met — ${pgReason(g)}. Send more photos by ${at(g.closes)}.`;
+    : `Not met — ${pgReason(g)}. Send more photos by ${at(g.closes)}.${strict}`;
 }
 
 // A HEIC (an iPhone's photo) is sent as it is — no browser can draw one, and

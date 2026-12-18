@@ -46,7 +46,11 @@
 # `!12-12:10 Photo of problems 1-4 written out`, makes the line a block AND a
 # PHOTO GATE on that block — the block takes its hours like any other, and
 # the gate, described by the block's name, is drawn as a gate's dot at the
-# block's close. The block's range is the window photos are sent in, and
+# block's close. `!!` makes it STRICT (2026-12-17, Quentin's instruction):
+# the photos must show the task DONE, not progress; no excuse passes it; and
+# a failure is final at the close, with no hour to appeal. Strictness is
+# part of the gate, so it freezes with it at the opening (the lock). The
+# block's range is the window photos are sent in, and
 # what Claude judges them against is the gate's task: the block's name, its
 # `*` lines and the block it sits in. It is the money path: qr_judge
 # commits, judges and charges it. The line LOCKS the moment its window opens
@@ -63,7 +67,7 @@
 
 import re
 
-LINE_RE = re.compile(r'^(\s*)(!?)\s*(\d{1,2})(?::(\d{2}))?\s*[-–—]\s*(\d{1,2})(?::(\d{2}))?\.?\s*(.*)$')
+LINE_RE = re.compile(r'^(\s*)(!{0,2})\s*(\d{1,2})(?::(\d{2}))?\s*[-–—]\s*(\d{1,2})(?::(\d{2}))?\.?\s*(.*)$')
 TASK_RE = re.compile(r'^(\s*)[*•]\s+(.*)$')
 TASK_ID_RE = re.compile(r'\s*\[([0-9a-fA-F]{1,5})\]\s*$')
 STRUCK_TASK_RE = re.compile(r'^\s*[*•]\s+~~(.+?)~~\s*(?:\[[0-9a-fA-F]{1,5}\]\s*)?$')
@@ -116,6 +120,7 @@ def _line(m, ref, n):
     cat, title, loc = split_label(m.group(7))
     return {'start': span[0], 'end': span[1], 'cat': cat, 'title': title, 'loc': loc,
             'notes': [], 'tasks': [], 'kids': [], 'struck': False, 'gate': bool(m.group(2)),
+            'strict': m.group(2) == '!!',
             'line': n, 'indent': len(m.group(1).replace('\t', '  '))}
 
 
@@ -324,7 +329,8 @@ def gate_lines(text, done=False):
     out = {}
     for g, parent in walk(parse(text)['items']):
         if g['gate'] and not g['struck']:
-            out[(g['start'], g['end'])] = {'title': label_of(g), 'task': _gate_task(g, parent, done)}
+            out[(g['start'], g['end'])] = {'title': label_of(g), 'task': _gate_task(g, parent, done),
+                                           'strict': g['strict']}
     return out
 
 
@@ -413,7 +419,7 @@ def insert_block(text, start, end, label, tasks, gate=False):
     else:
         tops = parse(text or '', stretch=False)['items']
         at = next((it['line'] - 1 for it in tops if it['start'] > start), len(lines))
-        new = [f'{"!" if gate else ""}{clock(start)}-{clock(end)}. {label}'] + [task_line(2, *t) for t in tasks]
+        new = [f'{"!" * int(gate)}{clock(start)}-{clock(end)}. {label}'] + [task_line(2, *t) for t in tasks]
         origin = list(range(len(lines)))
         lines[at:at] = new
         origin[at:at] = [None] * len(new)
