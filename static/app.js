@@ -17514,9 +17514,10 @@ async function fileClarifyOccasion() {
 // Someday went; notes stay; Show on and Due are the Project flow's). The three
 // flows that need a PLACE show that place's own page beside the sheet — the
 // Projects page, the week, the Lists page — and a Ctrl/⌘-click or File here
-// there picks it (a plain click stays the page's, 2026-12-02); on a
-// phone the sheet steps aside while you pick. File it then writes through the
-// exits that already existed: do, todo, defer (+ project or placement) and
+// there picks it (a plain click stays the page's, 2026-12-02; a finger's tap
+// picks, 2026-12-09); on a phone the sheet steps aside while you pick. File
+// it then writes through the exits that already existed: do, todo, defer
+// (+ project or placement) and
 // reference. No second writer for any of them. A project's own sheet and the
 // two template sheets are not flows and keep their own.
 const CLARIFY_FLOWS = [
@@ -17527,12 +17528,18 @@ const CLARIFY_FLOWS = [
     route: () => (calWantedView() === 'week' ? 'calendar/week' : 'calendar') },
   { key: 'list', name: 'List', k: 'L', route: () => 'lists', what: 'a list or document' },
 ];
+// A pick hint names the gesture of the hand at the screen: a finger's tap
+// picks (pickByFinger), a mouse's plain click stays the page's.
+function clarifyPickWords(hint) {
+  const finger = window.matchMedia('(pointer: coarse)').matches;
+  return hint.replace('{pick}', finger ? 'Tap' : 'Ctrl-click').replace('{usual}', finger ? '' : ' Clicks work as usual.');
+}
 const CLARIFY_FLOW_HINT = {
   now: 'Marks it done and moves to the next item. Nothing is filed.',
   todo: 'Goes on the to-do list, available now.',
-  project: 'Ctrl-click a project or an area on the Projects page (or File here on its menu) to pick it, then File it. Clicks work as usual. Either way it leaves the to-do list.',
-  calendar: 'Ctrl-click a block or an event to add it there, an empty time to put it at that time, or a grouping to carry it — or File here on its menu. Clicks work as usual.',
-  list: 'Ctrl-click a list or document on the Lists page (or File here on its menu) to add it there. Clicks work as usual.',
+  project: '{pick} a project or an area on the Projects page (or File here on its menu) to pick it, then File it.{usual} Either way it leaves the to-do list.',
+  calendar: '{pick} a block or an event to add it there, an empty time to put it at that time, or a grouping to carry it — or File here on its menu.{usual}',
+  list: '{pick} a list or document on the Lists page (or File here on its menu) to add it there.{usual}',
 };
 
 // ONE CLARIFY (2026-10-14, Quentin's instruction): a PROJECT opens in the
@@ -17596,7 +17603,7 @@ function clarifyFlowsHtml() {
   // hint promises, so the sheet names the controls it does have.
   const hint = flow === 'project' && !clarifyView.picking
     ? 'Search for a project, or leave it in none under an area. Either way it stays off the to-do list.'
-    : CLARIFY_FLOW_HINT[flow];
+    : clarifyPickWords(CLARIFY_FLOW_HINT[flow]);
   return `<div class="cl-flows">${rows}</div>${project}
     <div class="cl-row"><span class="cl-hint">${hint}</span></div>`;
 }
@@ -17780,8 +17787,8 @@ function pickHere() {
   return stripPick;
 }
 
-// `File here` on a thing's menu while a flow is picking — with Ctrl/⌘-click,
-// the way to pick, and the finger's. `pick` is what clarifyTakePick takes;
+// `File here` on a thing's menu while a flow is picking — with Ctrl/⌘-click
+// and a finger's tap, the way to pick. `pick` is what clarifyTakePick takes;
 // `pick: true` on the verb puts it first wherever a menu gathers verbs.
 function pickVerb(flow, pick) {
   const pk = pickHere();
@@ -17899,13 +17906,19 @@ function wkColAt(col, clientY, less, len) {
   return { date, minute, snapped };
 }
 
-// While picking, a CTRL/⌘-CLICK on what the flow picks is the pick and nothing
-// else: on the WINDOW in the capture phase, ahead of each page's own handlers.
+// While picking, a CTRL/⌘-CLICK (or a finger's tap) on what the flow picks is
+// the pick and nothing else: on the WINDOW in the capture phase, ahead of each page's own handlers.
 // A PLAIN CLICK IS THE PAGE'S (2026-12-02, Quentin's instruction, reversing
 // 2026-11-01's click-picks: "maintain full functionality of tabs when I'm in
 // clarify mode" — a click in an area to start a project was taken as a pick).
-// The other way to pick is File here on the thing's menu (pickVerb), which is
-// also the finger's.
+// The other way to pick is File here on the thing's menu (pickVerb).
+// A FINGER'S TAP PICKS (2026-12-09, Quentin's instruction: "the mobile clarify
+// experience should be tap to select"): a finger has no Ctrl, and a hold then
+// File here was two steps for the one thing the page is up for. The reversal
+// above was about the MOUSE — a laptop's plain click stays the page's. Read off
+// the pointerdown, since a click is not a PointerEvent everywhere (iOS).
+let pickByFinger = false;
+window.addEventListener('pointerdown', e => { pickByFinger = e.pointerType !== 'mouse'; }, true);
 const CLARIFY_PICK_TARGETS = {
   calendar: '#cal-overlay .tl-block, #cal-overlay .tl-gcal-event, #cal-overlay .wk-col[data-date], '
     + '#cal-groups .cg-group[data-group]',
@@ -17915,7 +17928,7 @@ const CLARIFY_PICK_TARGETS = {
 };
 window.addEventListener('click', e => {
   const pk = pickHere();
-  if (!pk || !CLARIFY_PICK_TARGETS[pk.flow] || !(e.ctrlKey || e.metaKey)) return;
+  if (!pk || !CLARIFY_PICK_TARGETS[pk.flow] || !(e.ctrlKey || e.metaKey || pickByFinger)) return;
   if (e.target.closest('#clarify-sheet')) return;
   const el = e.target.closest(CLARIFY_PICK_TARGETS[pk.flow]);
   if (!el) return;
